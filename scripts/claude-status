@@ -80,8 +80,9 @@ statusline)
 		cost: .cost.total_cost_usd,
 		rate_limits
 	}' <<<"$input")"
-	# Also fills in config_dir for sessions whose meta was written before it was recorded
-	jq -e '.config_dir' "$base.meta.json" >/dev/null 2>&1 || write_meta
+	# Also fills in config_dir for sessions whose meta was written before it was recorded.
+	# Only into an existing meta: a late call after SessionEnd removed it would otherwise leave a leftover session.
+	[ -f "$base.meta.json" ] && ! jq -e '.config_dir' "$base.meta.json" >/dev/null 2>&1 && write_meta
 	jq -r '[
 		.model.display_name,
 		(.context_window.used_percentage // empty | "ctx \(floor)%"),

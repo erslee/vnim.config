@@ -81,20 +81,17 @@ local function load(session_id)
 	}
 end
 
---- All sessions updated recently, in a fixed order: by start, so a new session goes last
+--- Every recorded session, however long idle, in a fixed order: by start, so a new session goes last.
+--- An idle Claude writes nothing, so age says nothing about whether it still runs.
 function M.all()
 	local sessions = {}
 	if not vim.uv.fs_stat(M.dir) then
 		return sessions
 	end
-	local now = os.time()
 	for name in vim.fs.dir(M.dir) do
 		local session_id = name:match("^(.+)%.meta%.json$")
 		if session_id then
-			local session = load(session_id)
-			if now - session.updated < MAX_AGE_SEC then
-				table.insert(sessions, session)
-			end
+			table.insert(sessions, load(session_id))
 		end
 	end
 	table.sort(sessions, function(a, b)
@@ -104,6 +101,11 @@ function M.all()
 		return a.session_id < b.session_id
 	end)
 	return sessions
+end
+
+--- Whether the session wrote anything in the last 12h (for display only: an idle Claude may still run)
+function M.is_recent(session)
+	return os.time() - session.updated < MAX_AGE_SEC
 end
 
 --- Rate limits are account-wide, and each config dir has its own account:
@@ -122,14 +124,28 @@ function M.rate_limits(sessions, profile)
 	return latest and latest.rate_limits
 end
 
---- Session whose terminal tag matches, if its hooks have reported
+-- Ties on update time go to the later start, then the session id, so the pick does not depend on order
+local function newer(a, b)
+	if a.updated ~= b.updated then
+		return a.updated > b.updated
+	end
+	if a.started ~= b.started then
+		return a.started > b.started
+	end
+	return a.session_id > b.session_id
+end
+
+--- Session whose terminal tag matches, if its hooks have reported.
+--- A terminal can hold several (a /resume inside a running Claude, leftovers of an ended one):
+--- the most recently updated is the Claude running there now.
 function M.by_term(sessions, term_id)
+	local latest
 	for _, session in ipairs(sessions) do
-		if session.term == term_id then
-			return session
+		if session.term == term_id and (not latest or newer(session, latest)) then
+			latest = session
 		end
 	end
-	return nil
+	return latest
 end
 
 return M

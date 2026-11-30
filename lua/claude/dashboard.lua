@@ -125,13 +125,27 @@ local function add_all_limits(rows, all)
 end
 
 local function build(width)
-	local all = sessions.all()
 	local live_bufs = {}
 	for _, term in ipairs(terminals.live()) do
 		if term.session_id then
 			live_bufs[term.session_id] = term.buf
 		end
 	end
+	-- Background: Claudes still running in tmux that no Neovim shows (their `vc` was closed)
+	local running = tmux.sessions()
+	-- An idle Claude writes nothing, so one still running stays listed however old its files are;
+	-- of the sessions sharing a running tmux term, only the one by_term picks is the Claude running there
+	local recorded = sessions.all()
+	local running_here = {}
+	for term_id in pairs(running) do
+		local session = sessions.by_term(recorded, term_id)
+		if session then
+			running_here[session] = true
+		end
+	end
+	local all = vim.tbl_filter(function(session)
+		return live_bufs[session.session_id] ~= nil or running_here[session] or sessions.is_recent(session)
+	end, recorded)
 
 	local counts, agents, loops = { working = 0, waiting = 0, idle = 0 }, 0, 0
 	for _, session in ipairs(all) do
@@ -154,8 +168,6 @@ local function build(width)
 		{ ("%d waiting"):format(counts.waiting), STATE_HL.waiting },
 	})
 	table.insert(rows, { { (" %d idle · %d agents · %d loops"):format(counts.idle, agents, loops) } })
-	-- Background: Claudes still running in tmux that no Neovim shows (their `vc` was closed)
-	local running = tmux.sessions()
 	local function group_of(session)
 		if live_bufs[session.session_id] then
 			return "This Neovim"
@@ -175,7 +187,9 @@ local function build(width)
 	end
 	if #all == 0 then
 		table.insert(rows, {})
-		table.insert(rows, { { " No Claude sessions in the last 12h", "Comment" } })
+		-- Two rows: the sidebar is too narrow for one
+		table.insert(rows, { { " No Claude sessions running", "Comment" } })
+		table.insert(rows, { { " or active in the last 12h", "Comment" } })
 	end
 	return tree.render_lines(rows, width)
 end

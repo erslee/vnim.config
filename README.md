@@ -150,10 +150,10 @@ kitty keyboard protocol, e.g. Ghostty, kitty or WezTerm; elsewhere they arrive a
 Each Claude terminal has its own status line: state (working, waiting for you, idle), running agents, model, context use and
 the account's 5h / 7d limits. It turns orange when Claude waits for an answer.
 
-The Claude info buffer (`<leader>aD`) lists every Claude session of the last 12h as a tree: this Neovim's sessions first, then
-the ones elsewhere; within each, sessions without loops first, then the looping ones. Each session shows its name (the
-`/rename` title, else the title Claude generated), directory, model, context, cost and age, with its running agents and
-scheduled loops (`/loop`, cron) below it. The order stays fixed: by when each session started.
+The Claude info buffer (`<leader>aD`) lists every Claude session still running or active in the last 12h as a tree: this
+Neovim's sessions first, then the ones elsewhere; within each, sessions without loops first, then the looping ones. Each
+session shows its name (the `/rename` title, else the title Claude generated), directory, model, context, cost and age,
+with its running agents and scheduled loops (`/loop`, cron) below it. The order stays fixed: by when each session started.
 
 **Start a Claude from a shell command**: `<leader>ap` (or `Ctrl-\ p`) asks for a command and opens it as a new Claude, e.g.
 
