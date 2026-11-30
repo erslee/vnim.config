@@ -83,10 +83,10 @@ local function session_node(session, live_buf, running)
 end
 
 -- Sessions without loops first, then the looping ones on their own branch
-local function group_nodes(members, live_bufs, running)
+local function group_nodes(members, live_bufs, in_tmux)
 	local nodes, looping = {}, {}
 	for _, session in ipairs(members) do
-		local node = session_node(session, live_bufs[session.session_id], running[session.term])
+		local node = session_node(session, live_bufs[session.session_id], in_tmux[session])
 		table.insert(#session.loops > 0 and looping or nodes, node)
 	end
 	if #looping > 0 then
@@ -97,7 +97,8 @@ end
 
 local function add_limits(rows, all, profile, indent)
 	local limits = status.rate_limit_text(sessions.rate_limits(all, profile), true)
-	for limit in vim.gsplit(limits or "no limits data yet", " · ", { plain = true }) do
+	-- Also when the last report's windows have all reset since: then there is data, just none current
+	for limit in vim.gsplit(limits or "no current limits data", " · ", { plain = true }) do
 		table.insert(rows, { { indent .. limit } })
 	end
 end
@@ -133,18 +134,19 @@ local function build(width)
 	end
 	-- Background: Claudes still running in tmux that no Neovim shows (their `vc` was closed)
 	local running = tmux.sessions()
-	-- An idle Claude writes nothing, so one still running stays listed however old its files are;
-	-- of the sessions sharing a running tmux term, only the one by_term picks is the Claude running there
+	-- An idle Claude writes nothing, so one still running stays listed however old its files are.
+	-- Of the sessions sharing a running tmux term, only the one by_term picks is the Claude running there:
+	-- in_tmux maps just that one to its tmux session, for the filter, the group, the ○ marker and <CR> alike.
 	local recorded = sessions.all()
-	local running_here = {}
-	for term_id in pairs(running) do
+	local in_tmux = {}
+	for term_id, tmux_session in pairs(running) do
 		local session = sessions.by_term(recorded, term_id)
 		if session then
-			running_here[session] = true
+			in_tmux[session] = tmux_session
 		end
 	end
 	local all = vim.tbl_filter(function(session)
-		return live_bufs[session.session_id] ~= nil or running_here[session] or sessions.is_recent(session)
+		return live_bufs[session.session_id] ~= nil or in_tmux[session] ~= nil or sessions.is_recent(session)
 	end, recorded)
 
 	local counts, agents, loops = { working = 0, waiting = 0, idle = 0 }, 0, 0
@@ -172,7 +174,7 @@ local function build(width)
 		if live_bufs[session.session_id] then
 			return "This Neovim"
 		end
-		local tmux_session = running[session.term or ""]
+		local tmux_session = in_tmux[session]
 		return tmux_session and tmux_session.clients == 0 and "Background" or "Elsewhere"
 	end
 	for _, group in ipairs({ "This Neovim", "Background", "Elsewhere" }) do
@@ -182,14 +184,14 @@ local function build(width)
 		if #members > 0 then
 			table.insert(rows, {})
 			table.insert(rows, { { " " .. group, "Title" } })
-			tree.add(rows, targets, group_nodes(members, live_bufs, running), " ")
+			tree.add(rows, targets, group_nodes(members, live_bufs, in_tmux), " ")
 		end
 	end
 	if #all == 0 then
 		table.insert(rows, {})
 		-- Two rows: the sidebar is too narrow for one
-		table.insert(rows, { { " No Claude sessions running", "Comment" } })
-		table.insert(rows, { { " or active in the last 12h", "Comment" } })
+		table.insert(rows, { { " No Claude sessions running in this Neovim", "Comment" } })
+		table.insert(rows, { { " or in tmux, or active in the last 12h", "Comment" } })
 	end
 	return tree.render_lines(rows, width)
 end

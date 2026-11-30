@@ -124,28 +124,16 @@ function M.rate_limits(sessions, profile)
 	return latest and latest.rate_limits
 end
 
--- Ties on update time go to the later start, then the session id, so the pick does not depend on order
-local function newer(a, b)
-	if a.updated ~= b.updated then
-		return a.updated > b.updated
-	end
-	if a.started ~= b.started then
-		return a.started > b.started
-	end
-	return a.session_id > b.session_id
-end
-
 --- Session whose terminal tag matches, if its hooks have reported.
---- A terminal can hold several (a /resume inside a running Claude, leftovers of an ended one):
---- the most recently updated is the Claude running there now.
+--- A terminal can hold several: agent-team teammates in tmux panes inherit the lead's NVIM_CLAUDE_TERM.
+--- The earliest started is the lead, and `sessions` (from all()) is in start order, so the first match wins.
 function M.by_term(sessions, term_id)
-	local latest
 	for _, session in ipairs(sessions) do
-		if session.term == term_id and (not latest or newer(session, latest)) then
-			latest = session
+		if session.term == term_id then
+			return session
 		end
 	end
-	return latest
+	return nil
 end
 
 return M

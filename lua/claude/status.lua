@@ -29,14 +29,17 @@ function M.percent(value)
 	return value and ("%d%%"):format(math.floor(value)) or "-"
 end
 
+--- The 5h / 7d windows still current, or nil when none is
 function M.rate_limit_text(rate_limits, with_reset)
 	if not rate_limits then
 		return nil
 	end
 	local parts = {}
+	local now = os.time()
 	for _, window in ipairs({ { "five_hour", "5h", "%H:%M" }, { "seven_day", "7d", "%a %H:%M" } }) do
 		local limit = rate_limits[window[1]]
-		if limit then
+		-- The last report can be old (an idle Claude reports nothing): a window that has reset since is not current
+		if limit and not (limit.resets_at and limit.resets_at <= now) then
 			local text = window[2] .. " " .. M.percent(limit.used_percentage)
 			if with_reset and limit.resets_at then
 				text = text .. " (resets " .. os.date(window[3], limit.resets_at) .. ")"
