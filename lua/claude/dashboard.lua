@@ -159,7 +159,9 @@ local function build(width)
 	targets = {}
 	local rows = {
 		{ { " \u{f09d1} Claude", "Title" }, { "  updated " .. os.date("%H:%M:%S"), "Comment" } },
-		{ { " <CR> show · n new · p command · q close", "Comment" } },
+		-- Two rows: the sidebar is too narrow for one
+		{ { " <CR> show · n new · d in a folder", "Comment" } },
+		{ { " p from a command · q close", "Comment" } },
 		{},
 	}
 	add_all_limits(rows, all)
@@ -267,6 +269,9 @@ local function create()
 	end, opts)
 	vim.keymap.set("n", "p", function()
 		require("claude.launch").prompt()
+	end, opts)
+	vim.keymap.set("n", "d", function()
+		require("claude.folder").new_claude()
 	end, opts)
 	vim.keymap.set("n", "q", function()
 		if vim.w.claude_info_sidebar then

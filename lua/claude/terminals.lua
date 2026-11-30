@@ -125,7 +125,7 @@ local function close_exited(buf)
 	end
 end
 
--- Focusing a Claude terminal goes straight to typing; <C-\>n/s/p/k work while typing
+-- Focusing a Claude terminal goes straight to typing; <C-\>n/s/p/d/k work while typing
 local function setup_buffer(buf)
 	vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
 		buffer = buf,
@@ -146,6 +146,9 @@ local function setup_buffer(buf)
 	vim.keymap.set("t", "<C-\\>p", function()
 		require("claude.launch").prompt()
 	end, { buffer = buf, desc = "New Claude from command" })
+	vim.keymap.set("t", "<C-\\>d", function()
+		require("claude.folder").new_claude()
+	end, { buffer = buf, desc = "New Claude in a folder" })
 	vim.keymap.set("t", "<C-\\>k", function()
 		require("claude.caffeinate").toggle()
 	end, { buffer = buf, desc = "Toggle caffeinate" })

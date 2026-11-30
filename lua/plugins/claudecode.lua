@@ -51,6 +51,13 @@ return {
 			desc = "New Claude from command ([cd dir &&] claude args)",
 		},
 		{
+			"<leader>aw",
+			function()
+				require("claude.folder").new_claude()
+			end,
+			desc = "New Claude in a folder…",
+		},
+		{
 			"<leader>ak",
 			function()
 				require("claude.caffeinate").toggle()

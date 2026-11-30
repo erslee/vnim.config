@@ -137,11 +137,12 @@ Also `<leader>:` command history · `<leader>n` notification history · `<leader
 | `<leader>aa` / `<leader>ad` | Accept / deny Claude's proposed diff |
 | `<leader>av` / `<leader>ah` / `<leader>an` | New Claude in a vertical split / horizontal split / the current window |
 | `<leader>ap` | New Claude from a pasted command (see below) |
+| `<leader>aw` | New Claude in a folder you pick (see below) |
 | `<leader>aD` | Claude info: sessions, agents, loops, limits |
 | `<leader>ak` | Toggle caffeinate (keep the Mac awake) |
 
 While typing in a Claude terminal: `Ctrl-\ n` new Claude in a split, `Ctrl-\ N` in this window, `Ctrl-\ p` from a command,
-`Ctrl-\ s` info sidebar, `Ctrl-\ k` caffeinate. Switching to a Claude puts you straight into typing.
+`Ctrl-\ d` in a folder, `Ctrl-\ s` info sidebar, `Ctrl-\ k` caffeinate. Switching to a Claude puts you straight into typing.
 `Ctrl-Shift-[` / `Ctrl-Shift-]` show the previous / next Claude of this Neovim, from anywhere (needs a terminal with the
 kitty keyboard protocol, e.g. Ghostty, kitty or WezTerm; elsewhere they arrive as Esc and `Ctrl-]` and do nothing).
 
@@ -164,6 +165,11 @@ cd ~/dev/my-app && claude --model haiku --permission-mode auto /review
 
 The command must be `[cd <dir> &&] claude [args]`, with a single `claude` and no `&&`, `;` or `|` after it. The directory and
 arguments are kept, so the Claude comes back the same way when its session is restored.
+
+**Start a Claude in a folder**: `<leader>aw` (or `Ctrl-\ d`, or `d` in the info sidebar) opens a fuzzy folder picker: the
+folders of recent Claude sessions first, then every folder under `~` (from `fd`, else `find`; hidden, gitignored,
+`node_modules` and `Library` folders are skipped). A typed path (`/…` or `~/…`) works too: Enter right after typing it takes
+that path, moving to an entry takes the entry. The folder is kept on restore.
 
 ### Setup
 
@@ -200,7 +206,8 @@ buffer and session restore all read what it records.
 
 - **Info sidebar** on the left: the session tree described above. `▶` marks the Claude on screen, `●` one running hidden,
   `○` one running in the background.
-  `<CR>` shows that Claude on the right, `n` opens a new Claude, `p` one from a command, `R` refreshes, `q` closes.
+  `<CR>` shows that Claude on the right, `n` opens a new Claude, `d` one in a folder, `p` one from a command, `R` refreshes,
+  `q` closes.
 - **One Claude window** on the right where the Claudes take turns; new Claudes open there instead of as splits.
   When the Claude on screen exits, the window shows another one; when the last one exits, Neovim quits.
 - **Token usage chart** across the bottom: tokens over the last 24h for all sessions (input + output + cache writes),
@@ -236,6 +243,7 @@ vc --model haiku --permission-mode auto    # arguments for a new Claude (used on
 | `Ctrl-\ n` | `<leader>av` | New Claude (in the Claude window) |
 | `Ctrl-\ N` | `<leader>an` | New Claude in the current window |
 | `Ctrl-\ p` | `<leader>ap` | New Claude from a pasted command |
+| `Ctrl-\ d` | `<leader>aw` | New Claude in a folder you pick |
 | `Ctrl-\ s` | `<leader>aD` | Info sidebar |
 | `Ctrl-\ k` | `<leader>ak` | Toggle caffeinate |
 | `Ctrl-/` | `Ctrl-/` | Toggle the popup shell |
