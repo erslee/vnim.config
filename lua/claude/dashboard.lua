@@ -272,7 +272,7 @@ local function create()
 	end, opts)
 	vim.keymap.set("n", "d", function()
 		require("claude.folder").new_claude()
-	end, opts)
+	end, vim.tbl_extend("force", opts, { desc = "New Claude in a folder" }))
 	vim.keymap.set("n", "q", function()
 		if vim.w.claude_info_sidebar then
 			pcall(vim.api.nvim_win_close, 0, false)

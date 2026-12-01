@@ -167,9 +167,9 @@ The command must be `[cd <dir> &&] claude [args]`, with a single `claude` and no
 arguments are kept, so the Claude comes back the same way when its session is restored.
 
 **Start a Claude in a folder**: `<leader>aw` (or `Ctrl-\ d`, or `d` in the info sidebar) opens a fuzzy folder picker: the
-folders of recent Claude sessions first, then every folder under `~` (from `fd`, else `find`; hidden, gitignored,
-`node_modules` and `Library` folders are skipped). A typed path (`/…` or `~/…`) works too: Enter right after typing it takes
-that path, moving to an entry takes the entry. The folder is kept on restore.
+folders of recent Claude sessions first, then every folder under `~` (from `fd`, else `find`; hidden, `node_modules` and
+`Library` folders are skipped, and with `fd` gitignored ones too). Typing a folder path (`/…` or `~/…`) adds it as the first
+entry. Enter takes the highlighted entry. The folder is kept on restore.
 
 ### Setup
 
