@@ -8,7 +8,8 @@ local M = {}
 
 M.TERM_ID = "orchestrator"
 
-local HOME = vim.fn.expand("~")
+-- Where it runs: the projects folder, so it sees them all (falls back to ~ when there is no ~/dev)
+local CWD = vim.fn.isdirectory(vim.fn.expand("~/dev")) == 1 and vim.fn.expand("~/dev") or vim.fn.expand("~")
 local SCRIPTS = vim.fn.stdpath("config") .. "/scripts"
 
 -- A Claude that fails to come up (a resume error, a missing or updating binary, a rejected flag) exits within
@@ -97,7 +98,7 @@ function M.ensure(entry)
 	local env = { CLAUDE_CONFIG_DIR = profiles.env_value(config_dir), NVIM_CLAUDE_TERM = M.TERM_ID }
 	-- ~/.claude needs CLAUDE_CONFIG_DIR unset: the tmux server may have another one
 	local unset = not env.CLAUDE_CONFIG_DIR and { "CLAUDE_CONFIG_DIR" } or nil
-	if not tmux.start(M.TERM_ID, "claude " .. resume .. launch, HOME, env, launch, unset) then
+	if not tmux.start(M.TERM_ID, "claude " .. resume .. launch, CWD, env, launch, unset) then
 		vim.notify("The orchestrator Claude failed to start", vim.log.levels.ERROR)
 		return false
 	end
@@ -162,7 +163,7 @@ function M.toggle()
 	end
 	-- Like the `vc` popup shell (lua/plugins/snacks.lua); a fixed cwd keeps it one popup wherever `vc` cd'ed to
 	local terminal, created =
-		Snacks.terminal.get(tmux.attach_command(M.TERM_ID), { cwd = HOME, win = { position = "float" } })
+		Snacks.terminal.get(tmux.attach_command(M.TERM_ID), { cwd = CWD, win = { position = "float" } })
 	if created then
 		setup_popup(terminal.buf)
 	else

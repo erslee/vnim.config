@@ -272,7 +272,7 @@ It drives them with [`claude-ctl`](#claude-ctl), which it may run without asking
 └────────────────────────────────────────────────┘
 ```
 
-- **One per machine, shared by every `vc`**: it runs in `~` in its own tmux session (term id `orchestrator`). `vc` starts it
+- **One per machine, shared by every `vc`**: it runs in `~/dev` (`~` when there is none) in its own tmux session (term id `orchestrator`). `vc` starts it
   hidden, or attaches to the one already running; if it ended, `vc` resumes its last conversation on the profile it ran on,
   else starts a fresh one on the profile `vc` was started with. Needs tmux.
 - **Popup**: `Ctrl-\ o` (in a Claude or in the popup) / `<leader>ao` shows it in a float, ready for typing, and hides it

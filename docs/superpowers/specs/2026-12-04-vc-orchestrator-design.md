@@ -124,7 +124,7 @@ when the user asks, so the watcher never costs tokens.
 ### The orchestrator Claude
 
 - One per machine: tmux term id `orchestrator` (session `claude-orchestrator`). Every `vc` attaches to it if it runs, else
-  starts it, on the profile `vc` was started with, in `~` (it works across projects).
+  starts it, on the profile `vc` was started with, in `~/dev` (`~` when there is none; it works across projects).
 - Started as `claude --append-system-prompt-file scripts/orchestrator-prompt.md --allowedTools
   "Bash(~/.config/nvim/scripts/claude-ctl:*)" -n orchestrator`. The prompt file says what `claude-ctl` does, that it must
   never start/stop/move itself, that it must not poll (no `/loop` on usage), and to confirm before `stop`/`move` the user did
@@ -169,7 +169,7 @@ New section under Claude mode: the orchestrator, `claude-ctl` commands, the rule
 ## My calls (check these)
 
 - Popup hotkey `Ctrl-\ o` / `<leader>ao`, popup started hidden at `vc` start.
-- One orchestrator per machine, shared by every `vc`, running in `~` on the profile of the `vc` that first started it.
+- One orchestrator per machine, shared by every `vc`, running in `~/dev` on the profile of the `vc` that first started it.
 - Rules file location and format; rules fire once per limit window.
 - `move` falls back to `stop` when the target profile is over its own threshold; it restarts in the same tmux session and
   deletes the source copy only after the target start is confirmed.
