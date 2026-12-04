@@ -106,7 +106,8 @@ for lhs, step in pairs({ ["<C-S-[>"] = -1, ["<C-{>"] = -1, ["<C-S-]>"] = 1, ["<C
 	end, { desc = step > 0 and "Next Claude" or "Previous Claude" })
 end
 
--- <C-\>n/N/p/d/k/s/o: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits
+-- <C-\>n/N/p/d/k/s/o: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits.
+-- buf nil maps them for every window (`vc`, below).
 local function map_keys(buf, mode)
 	local keys = {
 		{
@@ -215,6 +216,12 @@ local function setup_buffer(buf)
 		end,
 	})
 	map_keys(buf, "t")
+end
+
+-- In `vc` the keys work from every window, not only while typing in a Claude: hiding the orchestrator
+-- popup or leaving a Claude lands in the sidebar or the usage chart, in normal mode
+if shared_window() then
+	map_keys(nil, { "n", "t" })
 end
 
 -- In `vc` with tmux, a Claude runs in its own hidden tmux session and the terminal only shows it,

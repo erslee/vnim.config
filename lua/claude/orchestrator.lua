@@ -168,6 +168,10 @@ function M.toggle()
 	else
 		terminal:toggle()
 	end
+	-- Hidden: back to the Claude window, not wherever focus was before the popup (often the sidebar)
+	if not terminal:win_valid() then
+		vim.api.nvim_set_current_win(require("claude.terminals").claude_window())
+	end
 end
 
 return M
