@@ -30,6 +30,9 @@ Neovim 0.12+, git, a Nerd Font, tmux (optional, keeps `vc` Claudes running), [ri
 [yazi](https://yazi-rs.github.io/), [lazygit](https://github.com/jesseduffield/lazygit) and the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI.
 LSP servers, formatters and debuggers are installed by Mason on first start.
 
+On a new machine, [SETUP.md](SETUP.md) walks through everything outside this repo (tools, `vc`, Claude profiles and hooks);
+ask Claude Code to follow it.
+
 ## Hotkeys
 
 Leader is `Space`. `<leader>?` shows the buffer's keymaps, and which-key lists every group as you type.
