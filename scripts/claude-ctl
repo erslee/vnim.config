@@ -1,0 +1,820 @@
+#!/usr/bin/env bash
+# Drives the `vc` Claudes (hidden tmux sessions on the claude-nvim socket, lua/claude/tmux.lua) from the command line,
+# profile-aware. The orchestrator Claude (scripts/orchestrator-prompt.md) and the user call it; `vc` runs
+# `claude-ctl watch` every minute to apply the limit rules. `claude-ctl help` lists the commands.
+# Reads the status files of scripts/claude-status; keeps its own state in ~/.local/state/claude-ctl.
+set -u
+
+usage() {
+	cat <<'EOF'
+claude-ctl: list, start and drive the `vc` Claudes, per profile (~/.claude = "claude", ~/.claude_<n> = "<n>")
+
+  list [--json]                                 recorded Claudes (last 12h), live tmux Claudes, stopped ones
+  start <dir>... [--profile P] [-- <args>]     new tmux Claude per dir; prints its term id
+  send <who> <text>                             types text into the Claude and presses Enter (no confirmation)
+  read <who> [--lines N]                        last N (60) lines of its screen
+  interrupt <who>                               Esc: stops its current turn, agents included
+  stop <who> [--why <text>]                     /exit (killed after 10 s); remembered for resume
+  resume <who> | --profile P | --all            restarts stopped Claudes on their profile
+  move <who> <profile>                          restarts it on another profile, conversation kept
+  usage [--hours H] [--by session|profile] [--json]   tokens over the last H (24) hours, and 5h / 7d limits
+  rules [show [--json] | set <profile> <5h|7d> <percent> <warn|stop|move> [<to>] | clear <profile>]
+  watch [--dry-run]                             one pass of the limit rules; prints what it did
+  events [--since <30m|2h|1d|YYYY-MM-DD HH:MM>] what the watcher did
+
+<who>: session id, term id, a unique prefix of either, or part of the title.
+EOF
+}
+
+SELF=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)/$(basename "$0")
+SOCKET=${CLAUDE_CTL_SOCKET:-claude-nvim}
+CLAUDE=${CLAUDE_CTL_CLAUDE:-claude}
+STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}
+STATUS_DIR=$STATE_HOME/claude-status
+CTL_DIR=$STATE_HOME/claude-ctl
+STOPPED=$CTL_DIR/stopped.json
+FIRED=$CTL_DIR/fired.json
+EVENTS=$CTL_DIR/events.log
+LOCK=$CTL_DIR/watch.lock
+RULES=${XDG_CONFIG_HOME:-$HOME/.config}/claude-ctl/rules.json
+DEFAULT_DIR=$HOME/.claude
+ORCHESTRATOR=orchestrator
+SEP=$'\x1f'
+NOW=$(date +%s)
+
+# Shared jq definitions.
+# pname: profile name of a config dir as lua/claude/profiles.lua name() gives it, with "claude" for ~/.claude
+# (and for sessions recorded before config_dir was).
+JQ_DEFS='
+def pname: if . == null or . == "" then "claude"
+	else sub("/+$"; "") | split("/") | last | sub("^\\.?claude[-_.]?"; "") | if . == "" then "claude" else . end end;
+def short: if . == null or . == "" then "-" else .[0:8] end;
+def wkey: {"5h": "five_hour", "7d": "seven_day"}[.];
+def human: if . >= 1000000 then "\(. / 100000 | floor / 10)M" elif . >= 1000 then "\(. / 100 | floor / 10)k" else tostring end;
+def clock: if . == null then "-" else strflocaltime("%b %d %H:%M") end;
+def pct: if . == null then "-" else "\(floor)%" end;
+def tilde($home): if . != null and startswith($home) then "~" + ltrimstr($home) else . end;
+def fields($names): [.[$names[]] | if . == null then "" else tostring end] | join("\u001f");
+# Reason text when profile $p is at or over its own rule threshold, else empty
+def over($rules; $limits; $p): $rules[$p] as $r
+	| if $r == null or ($r.window | wkey) == null then empty else
+		($limits[$p][$r.window | wkey].used_percentage) as $u
+		| if $u != null and $u >= $r.at then "\($p) \($r.window) at \($u | floor)% (rule \($r.at)%)" else empty end
+	end;
+'
+
+die() {
+	echo "claude-ctl: $*" >&2
+	exit 1
+}
+
+tm() {
+	tmux -L "$SOCKET" -f "${SELF%/*}/claude-tmux.conf" "$@"
+}
+
+# Atomic write so `vc` and a concurrent claude-ctl never read a half-written file
+write() {
+	local tmp
+	mkdir -p "${1%/*}" && tmp=$(mktemp "${1%/*}/.tmp.XXXXXX") && printf '%s\n' "$2" >"$tmp" && mv -f "$tmp" "$1"
+}
+
+slurp() {
+	[ -f "$1" ] && cat "$1"
+}
+
+# A state file's JSON, or $2 when it is missing or unreadable
+read_json() {
+	[ -s "$1" ] && jq -c . "$1" 2>/dev/null || echo "$2"
+}
+
+mtime() {
+	stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
+}
+
+profile_name() {
+	jq -rn --arg dir "$1" "$JQ_DEFS"'$dir | pname'
+}
+
+# Config dir of a profile name: "claude" is ~/.claude, "<n>" is ~/.claude_<n> or ~/.claude-<n>
+profile_dir() {
+	[ "$1" = claude ] && {
+		echo "$DEFAULT_DIR"
+		return 0
+	}
+	local dir
+	for dir in "$HOME/.claude_$1" "$HOME/.claude-$1"; do
+		[ -d "$dir" ] && {
+			echo "$dir"
+			return 0
+		}
+	done
+	return 1
+}
+
+profile_dirs() {
+	local dir
+	for dir in "$DEFAULT_DIR" "$HOME"/.claude_* "$HOME"/.claude-*; do
+		[ -d "$dir" ] && echo "$dir"
+	done
+}
+
+known_profiles() {
+	local dir names=""
+	while IFS= read -r dir; do
+		names+="${names:+ }$(profile_name "$dir")"
+	done < <(profile_dirs)
+	echo "$names"
+}
+
+profile_dir_or_die() {
+	profile_dir "$1" || die "unknown profile '$1' (have: $(known_profiles))"
+}
+
+# The profile this claude-ctl was called from (the orchestrator's, or the user's shell's)
+caller_dir() {
+	local dir=${CLAUDE_CONFIG_DIR:-$DEFAULT_DIR}
+	echo "${dir%/}"
+}
+
+# Command line a tmux Claude runs. ~/.claude needs CLAUDE_CONFIG_DIR unset, or Claude looks for
+# ~/.claude/.claude.json instead of ~/.claude.json and loses the login (lua/claude/profiles.lua env_value);
+# the tmux server may hold another profile's value from the shell that started it.
+claude_cmd() { # config_dir args
+	local cmd
+	cmd=$(printf '%q' "$CLAUDE")
+	[ "$1" = "$DEFAULT_DIR" ] && cmd="env -u CLAUDE_CONFIG_DIR $cmd"
+	echo "$cmd${2:+ $2}"
+}
+
+# A new Claude in its own hidden tmux session, as lua/claude/tmux.lua start() does it: the launch arguments are
+# kept in @launch, so a `vc` can restore it; the profile is set (or removed) on the session, for panes opened later.
+new_claude() { # term cwd config_dir launch [resume args]
+	local name="claude-$1" env=(-e "NVIM_CLAUDE_TERM=$1") unset=()
+	if [ "$3" = "$DEFAULT_DIR" ]; then
+		unset=(";" set-environment -t "$name" -r CLAUDE_CONFIG_DIR)
+	else
+		env+=(-e "CLAUDE_CONFIG_DIR=$3")
+	fi
+	local args=${5:-}
+	[ -n "$4" ] && args+="${args:+ }$4"
+	tm new-session -d -s "$name" -c "$2" "${env[@]}" "$(claude_cmd "$3" "$args")" \
+		";" set-option -t "$name" @launch "$4" ${unset[@]+"${unset[@]}"}
+}
+
+# Live tmux Claudes: {term: {cwd, launch}}
+live_terms() {
+	tm list-sessions -F "#{session_name}${SEP}#{session_path}${SEP}#{@launch}" 2>/dev/null | jq -Rsc '
+		split("\n") | map(select(startswith("claude-")) | split("\u001f")
+			| {key: (.[0] | ltrimstr("claude-")), value: {cwd: .[1], launch: (.[2] // "")}})
+		| from_entries'
+}
+
+# One recorded session (scripts/claude-status files) as JSON
+session_line() {
+	local sid=$1 base="$STATUS_DIR/$1" file agents=0 loops=""
+	for file in "$base.agents"/*; do
+		[ -e "$file" ] && agents=$((agents + 1))
+	done
+	for file in "$base.loops"/*; do
+		[ -e "$file" ] && loops+="$(cat "$file")"$'\n'
+	done
+	jq -nc --arg sid "$sid" --arg meta "$(slurp "$base.meta.json")" --arg status "$(slurp "$base.status.json")" \
+		--arg state "$(slurp "$base.state")" --arg title "$(slurp "$base.title")" --arg loops "$loops" \
+		--argjson agents "$agents" --argjson now "$NOW" --argjson m_meta "$(mtime "$base.meta.json")" \
+		--argjson m_state "$(mtime "$base.state")" --argjson m_status "$(mtime "$base.status.json")" "$JQ_DEFS"'
+		(($meta | fromjson?) // {}) as $m | (($status | fromjson?) // {}) as $s
+		| {
+			sid: $sid, term: ($m.term // ""), cwd: $m.cwd, config_dir: $m.config_dir, profile: ($m.config_dir | pname),
+			title: ($title | gsub("^\\s+|\\s+$"; "") | if . == "" then null else . end),
+			state: ($state | gsub("\\s"; "") | if . == "" then "idle" else . end),
+			model: $s.model, context: $s.context, cost: $s.cost, rate_limits: $s.rate_limits,
+			agents: $agents,
+			# A one-shot cron is gone once it has fired, and no hook reports that
+			loops: ([$loops | split("\n")[] | fromjson? | select(.recurring != false or (.next // 0) > $now)] | length),
+			started: ($m.started // $m_meta), updated: ([$m_meta, $m_state, $m_status] | max), reported: $m_status
+		}'
+}
+
+# Every recorded session, every live tmux Claude (also those whose hooks never reported) and every Claude
+# claude-ctl stopped, as one JSON array. Agent-team teammates share their lead's term; the earliest started is the
+# lead, and only the lead is controllable (keys typed into the tmux session reach it). The orchestrator is the
+# exception, as in orchestrator.session(): a run killed without SessionEnd (tmux server killed, reboot) leaves its
+# files behind with the same term, so the latest started is the live one.
+all_sessions() {
+	local file sid
+	for file in "$STATUS_DIR"/*.meta.json; do
+		[ -e "$file" ] || continue
+		sid=${file##*/}
+		session_line "${sid%.meta.json}"
+	done | jq -sc --argjson live "$(live_terms)" --argjson stopped "$(read_json "$STOPPED" '[]')" \
+		--argjson now "$NOW" --arg orchestrator "$ORCHESTRATOR" "$JQ_DEFS"'
+		sort_by(.started, .sid) | . as $recorded
+		| map(.term as $t | .sid as $sid
+			| .lead = (.term == "" or ([$recorded[] | select(.term == $t)]
+				| if $t == $orchestrator then last else first end | .sid == $sid))
+			| .live = (.term != "" and $live[.term] != null)
+			| .controllable = (.live and .lead)
+			| .launch = (if .live then $live[.term].launch else null end)
+			| .recent = ($now - .updated < 43200))
+		| . as $sessions
+		| [$sessions[] | select(.live) | .term] as $shown
+		| $sessions + [$live | to_entries[] | select(.key | IN($shown[]) | not) | {
+			sid: "", term: .key, cwd: .value.cwd, launch: .value.launch, title: null, profile: null, state: "running",
+			agents: 0, loops: 0, started: 0, updated: $now, lead: true, live: true, controllable: true, recent: true
+		}]
+		| . as $sessions
+		| $sessions + [$stopped[] | . as $s
+			| select($sessions | any(($s.sid != "" and .sid == $s.sid) or (.live and .term == $s.term)) | not)
+			| {
+				sid, term, cwd, config_dir, profile: (.config_dir | pname), title, launch, why, stopped, state: "stopped",
+				agents: 0, loops: 0, started: .stopped, updated: .stopped, lead: true, live: false, controllable: false,
+				recent: true
+			}]
+		| map(.orchestrator = (.term == $orchestrator))'
+}
+
+# What `list` shows: the sidebar's 12h rule, plus every live and every stopped Claude
+listed() {
+	all_sessions | jq -c 'map(select(.recent or .live))'
+}
+
+# The one Claude <who> names among $1: session id, term id, a unique prefix of either, or part of the title.
+# Several matches or none: exits with a one-line reason.
+resolve_in() {
+	local matches count
+	[ -n "$2" ] || die "which Claude? give a session id, term id or title"
+	matches=$(jq -c --arg who "$2" '
+		def lead: .lead != false;
+		[.[] | select(.sid == $who or (lead and .term == $who))] as $exact
+		| [.[] | select((.sid != "" and (.sid | startswith($who))) or (lead and (.term | startswith($who))))] as $prefix
+		| [.[] | select(.title != null and (.title | ascii_downcase | contains($who | ascii_downcase)))] as $title
+		| if ($exact | length) > 0 then $exact elif ($prefix | length) > 0 then $prefix else $title end
+		| unique_by([.sid, .term])' <<<"$1")
+	count=$(jq length <<<"$matches")
+	[ "$count" = 0 ] && die "no Claude matches '$2'"
+	[ "$count" = 1 ] || die "'$2' matches $count Claudes: $(jq -r "$JQ_DEFS"'
+		map("\(.sid | short) \(.term) (\(.title // .cwd // "untitled"))") | join(", ")' <<<"$matches")"
+	jq -c '.[0]' <<<"$matches"
+}
+
+resolve() {
+	resolve_in "$(listed)" "$1"
+}
+
+# Fields of a session JSON, joined for `IFS=$SEP read`
+fields() {
+	local json=$1
+	shift
+	jq -r --args "$JQ_DEFS"'fields($ARGS.positional)' "$@" <<<"$json"
+}
+
+require_controllable() { # who controllable
+	[ "$2" = true ] || die "'$1' is not controllable: it does not run in a tmux session claude-<term> of vc"
+}
+
+# Term id of a controllable Claude; exits when <who> names none
+controllable_term() {
+	local session term ctl
+	session=$(resolve "$1") || exit 1
+	IFS=$SEP read -r term ctl < <(fields "$session" term controllable)
+	require_controllable "$1" "$ctl"
+	echo "$term"
+}
+
+# Profile of a tmux Claude whose hooks never reported: its session's CLAUDE_CONFIG_DIR (removed = ~/.claude)
+tmux_config_dir() {
+	local line
+	line=$(tm show-environment -t "=claude-$1" CLAUDE_CONFIG_DIR 2>/dev/null)
+	case $line in
+	CLAUDE_CONFIG_DIR=*) echo "${line#*=}" ;;
+	*) echo "$DEFAULT_DIR" ;;
+	esac
+}
+
+# Type a line into a Claude. A short pause before Enter, or Claude takes the burst for a paste and Enter as a newline.
+type_line() { # term text
+	tm send-keys -t "=claude-$1:" -l -- "$2" && sleep 0.3 && tm send-keys -t "=claude-$1:" Enter
+}
+
+# Esc first: a Claude mid-turn would take /exit as the next prompt
+ask_exit() {
+	tm send-keys -t "=claude-$1:" Escape && sleep 0.5 && type_line "$1" /exit
+}
+
+pane_dead() {
+	[ "$(tm display-message -p -t "=claude-$1:" '#{pane_dead}' 2>/dev/null)" = 1 ]
+}
+
+remove_status_files() { # term
+	local file base
+	for file in "$STATUS_DIR"/*.meta.json; do
+		[ -e "$file" ] || continue
+		jq -e --arg term "$1" '.term == $term' "$file" >/dev/null 2>&1 || continue
+		base=${file%.meta.json}
+		rm -rf "$base.meta.json" "$base.status.json" "$base.state" "$base.title" "$base.agents" "$base.loops"
+	done
+}
+
+cmd_list() {
+	local sessions
+	sessions=$(listed)
+	if [ "${1:-}" = --json ]; then
+		echo "$sessions"
+		return
+	fi
+	[ "$(jq length <<<"$sessions")" = 0 ] && {
+		echo "no Claudes"
+		return
+	}
+	jq -r --arg home "$HOME" "$JQ_DEFS"'
+		["ID", "TERM", "PROFILE", "STATE", "MODEL", "CTX", "COST", "AGENTS", "LOOPS", "CTL", "TITLE / CWD"],
+		(sort_by(.orchestrator | not)[] | [
+			(.sid | short), (if .term == "" then "-" else .term end), (.profile // "-"), .state, (.model // "-"),
+			(.context | pct), (if .cost == null then "-" else "$\(.cost * 100 | round / 100)" end),
+			(.agents | tostring), (.loops | tostring), (if .controllable then "yes" else "no" end),
+			((if .orchestrator then "[orchestrator] " else "" end)
+				+ (.title // (.cwd | tilde($home)) // "-"))
+		])
+		| map(gsub("\t"; " ")) | join("\t")' <<<"$sessions" | column -t -s $'\t'
+}
+
+cmd_start() {
+	local dirs=() config_dir="" launch="" arg dir name n=1
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--profile)
+			[ -n "${2:-}" ] || die "--profile needs a profile name"
+			config_dir=$(profile_dir_or_die "$2") || exit 1
+			shift 2
+			;;
+		--)
+			shift
+			for arg in "$@"; do
+				launch+="${launch:+ }$(printf '%q' "$arg")"
+			done
+			break
+			;;
+		*)
+			dir=$(CDPATH= cd -- "$1" 2>/dev/null && pwd) || die "no such directory: $1"
+			dirs+=("$dir")
+			shift
+			;;
+		esac
+	done
+	[ ${#dirs[@]} -gt 0 ] || die "usage: claude-ctl start <dir>... [--profile P] [-- <claude args>]"
+	config_dir=${config_dir:-$(caller_dir)}
+	for dir in "${dirs[@]}"; do
+		while tm has-session -t "=claude-ctl-$NOW-$n" 2>/dev/null; do
+			n=$((n + 1))
+		done
+		name="ctl-$NOW-$n"
+		new_claude "$name" "$dir" "$config_dir" "$launch" || die "tmux could not start a Claude in $dir"
+		echo "$name $dir"
+		n=$((n + 1))
+	done
+}
+
+cmd_send() {
+	[ $# -ge 2 ] || die "usage: claude-ctl send <who> <text>"
+	local term
+	term=$(controllable_term "$1") || exit 1
+	shift
+	type_line "$term" "$*" || die "could not type into $term"
+}
+
+cmd_read() {
+	[ $# -ge 1 ] || die "usage: claude-ctl read <who> [--lines N]"
+	local term lines=60
+	if [ "${2:-}" = --lines ]; then
+		case ${3:-} in '' | *[!0-9]*) die "--lines needs a number" ;; esac
+		lines=$3
+	fi
+	term=$(controllable_term "$1") || exit 1
+	# The screen ends in blank lines below Claude's prompt box: drop them before taking the last N
+	tm capture-pane -p -J -t "=claude-$term:" -S "-$lines" |
+		awk '{ line[NR] = $0 } NF { last = NR } END { for (i = 1; i <= last; i++) print line[i] }' | tail -n "$lines"
+}
+
+cmd_interrupt() {
+	[ $# -eq 1 ] || die "usage: claude-ctl interrupt <who>"
+	local term
+	term=$(controllable_term "$1") || exit 1
+	tm send-keys -t "=claude-$term:" Escape || die "could not reach $term"
+}
+
+cmd_stop() {
+	[ $# -ge 1 ] || die "usage: claude-ctl stop <who> [--why <text>]"
+	local why=manual session sid term cwd config_dir launch title ctl i=0 entry
+	[ "${2:-}" = --why ] && why=${3:-manual}
+	session=$(resolve "$1") || exit 1
+	IFS=$SEP read -r sid term cwd config_dir launch title ctl < <(fields "$session" sid term cwd config_dir launch title controllable)
+	require_controllable "$1" "$ctl"
+	config_dir=${config_dir:-$(tmux_config_dir "$term")}
+	ask_exit "$term"
+	while tm has-session -t "=claude-$term" 2>/dev/null; do
+		if [ $i -ge 20 ]; then
+			tm kill-session -t "=claude-$term"
+			# A kill skips the SessionEnd hook, which would have removed the status files
+			remove_status_files "$term"
+			break
+		fi
+		sleep 0.5
+		i=$((i + 1))
+	done
+	entry=$(jq -nc --arg sid "$sid" --arg term "$term" --arg cwd "$cwd" --arg config_dir "$config_dir" \
+		--arg launch "$launch" --arg title "$title" --arg why "$why" --argjson now "$NOW" "$JQ_DEFS"'
+		{sid: $sid, term: $term, cwd: $cwd, config_dir: $config_dir, profile: ($config_dir | pname),
+		 launch: $launch, title: (if $title == "" then null else $title end), why: $why, stopped: $now}')
+	write "$STOPPED" "$(read_json "$STOPPED" '[]' | jq -c --argjson entry "$entry" \
+		'map(select(.term != $entry.term)) + [$entry]')"
+	echo "stopped $term${title:+ ($title)} on $(profile_name "$config_dir")"
+}
+
+cmd_resume() {
+	local stopped selected entry sid term cwd config_dir launch resume failed=0
+	stopped=$(read_json "$STOPPED" '[]')
+	case ${1:-} in
+	"") die "usage: claude-ctl resume <who> | --profile P | --all" ;;
+	--all) selected=$stopped ;;
+	--profile)
+		[ -n "${2:-}" ] || die "--profile needs a profile name"
+		selected=$(jq -c --arg p "$2" "$JQ_DEFS"'map(select(.config_dir | pname | . == $p))' <<<"$stopped")
+		;;
+	*) selected="[$(resolve_in "$stopped" "$1")]" || exit 1 ;;
+	esac
+	[ "$(jq length <<<"$selected")" = 0 ] && die "no stopped Claudes${2:+ on $2}"
+	while IFS= read -r entry <&3; do
+		IFS=$SEP read -r sid term cwd config_dir launch < <(fields "$entry" sid term cwd config_dir launch)
+		config_dir=${config_dir:-$DEFAULT_DIR}
+		# No session id when its hooks never reported: the latest conversation in its folder, as vc restores it
+		resume=--continue
+		[ -n "$sid" ] && resume="--resume $sid"
+		if tm has-session -t "=claude-$term" 2>/dev/null; then
+			echo "$term already runs"
+		elif [ ! -d "$cwd" ]; then
+			echo "claude-ctl: cannot resume $term: $cwd is gone" >&2
+			failed=1
+			continue
+		elif new_claude "$term" "$cwd" "$config_dir" "$launch" "$resume"; then
+			echo "resumed $term on $(profile_name "$config_dir")"
+		else
+			echo "claude-ctl: tmux could not resume $term" >&2
+			failed=1
+			continue
+		fi
+		write "$STOPPED" "$(read_json "$STOPPED" '[]' | jq -c --arg term "$term" 'map(select(.term != $term))')"
+	done 3< <(jq -c '.[]' <<<"$selected")
+	return $failed
+}
+
+# Latest limits each profile reported: {profile: {five_hour: {used_percentage, resets_at}, seven_day: …}}.
+# Limits are per account, so per profile. A window whose reset time has passed no longer holds.
+limits_of() { # sessions json
+	jq -c --argjson now "$NOW" '
+		map(select(.rate_limits != null)) | group_by(.profile)
+		| map({key: .[0].profile, value: (max_by(.reported).rate_limits
+			| with_entries(select(.value.resets_at == null or .value.resets_at > $now)))})
+		| from_entries' <<<"$1"
+}
+
+rules_json() {
+	[ -f "$RULES" ] || {
+		echo '{}'
+		return
+	}
+	jq -c . "$RULES" 2>/dev/null || die "$RULES is not valid JSON"
+}
+
+# Restart the Claude in its tmux pane on a profile; the session's env is set too, for panes it opens later
+respawn() { # term cwd config_dir sid launch [kill]
+	if [ "$3" = "$DEFAULT_DIR" ]; then
+		tm set-environment -t "=claude-$1" -r CLAUDE_CONFIG_DIR
+	else
+		tm set-environment -t "=claude-$1" CLAUDE_CONFIG_DIR "$3"
+	fi
+	tm respawn-pane ${6:+-k} -t "=claude-$1:" -c "$2" "$(claude_cmd "$3" "--resume $4${5:+ $5}")"
+}
+
+# remain-on-exit on (pane kept after Claude exits, for a respawn) or off (unset again)
+keep_on_exit() { # term on|off
+	if [ "$2" = on ]; then
+		tm set-option -w -t "=claude-$1:" remain-on-exit on
+	else
+		tm set-option -w -t "=claude-$1:" -u remain-on-exit
+	fi
+}
+
+# The resumed Claude's SessionStart hook rewrites its meta.json with the config dir it runs on
+started_on() { # sid config_dir term
+	local i
+	for i in $(seq 60); do
+		[ "$(jq -r '.config_dir // empty' "$STATUS_DIR/$1.meta.json" 2>/dev/null)" = "$2" ] && return 0
+		pane_dead "$3" && return 1
+		sleep 0.5
+	done
+	return 1
+}
+
+cmd_move() {
+	[ $# -eq 2 ] || die "usage: claude-ctl move <who> <profile>"
+	local session sid term cwd src launch ctl dst reason transcript folder copy i=0
+	session=$(resolve "$1") || exit 1
+	IFS=$SEP read -r sid term cwd src launch ctl < <(fields "$session" sid term cwd config_dir launch controllable)
+	require_controllable "$1" "$ctl"
+	[ -n "$sid" ] || die "$term has not reported a session id yet: nothing to resume on another profile"
+	dst=$(profile_dir_or_die "$2") || exit 1
+	src=${src:-$(tmux_config_dir "$term")}
+	[ "$src" != "$dst" ] || die "$term already runs on $2"
+	reason=$(jq -rn --argjson rules "$(rules_json)" --argjson limits "$(limits_of "$(all_sessions)")" \
+		--arg p "$2" "$JQ_DEFS"'over($rules; $limits; $p)') || exit 1
+	[ -z "$reason" ] || die "refusing to move $term: $reason"
+	transcript=$(find "$src/projects" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null | head -1)
+	[ -n "$transcript" ] || die "no transcript $sid.jsonl under $src/projects"
+	# Same project folder name on the target, so --resume finds it there
+	folder=${transcript%/*}
+	copy="$dst/projects/${folder##*/}"
+
+	# The tmux session outlives the restart, so a vc showing it stays attached and its saved state holds
+	keep_on_exit "$term" on || die "could not reach $term"
+	ask_exit "$term"
+	until pane_dead "$term"; do
+		if [ $i -ge 20 ]; then
+			keep_on_exit "$term" off
+			die "$term did not exit within 10 s; not moved"
+		fi
+		sleep 0.5
+		i=$((i + 1))
+	done
+	if ! { mkdir -p "$copy" && cp -p "$transcript" "$copy/" &&
+		{ [ ! -d "${transcript%.jsonl}" ] || cp -Rp "${transcript%.jsonl}" "$copy/"; }; }; then
+		respawn "$term" "$cwd" "$src" "$sid" "$launch"
+		keep_on_exit "$term" off
+		die "could not copy the conversation to $copy; $term resumed on $(profile_name "$src")"
+	fi
+	echo "note: the first reply on $2 re-reads the whole conversation on that account" >&2
+	respawn "$term" "$cwd" "$dst" "$sid" "$launch"
+	if started_on "$sid" "$dst" "$term"; then
+		# One copy only, so /resume and per-profile usage see the conversation once
+		rm -rf "$transcript" "${transcript%.jsonl}"
+		keep_on_exit "$term" off
+		echo "moved $term ($sid) to $2"
+		return
+	fi
+	respawn "$term" "$cwd" "$src" "$sid" "$launch" kill
+	keep_on_exit "$term" off
+	# A copy no Claude wrote to is dropped; one that was written to is kept rather than lost
+	cmp -s "$transcript" "$copy/$sid.jsonl" && rm -rf "$copy/$sid.jsonl" "$copy/$sid"
+	die "$term did not start on $2 within 30 s; resumed it on $(profile_name "$src")"
+}
+
+cmd_usage() {
+	local hours=24 by=profile json=false dir name sessions result
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--hours)
+			case ${2:-} in '' | *[!0-9]* | 0) die "--hours needs a whole number of hours" ;; esac
+			hours=$2
+			shift 2
+			;;
+		--by)
+			case ${2:-} in session | profile) by=$2 ;; *) die "--by takes session or profile" ;; esac
+			shift 2
+			;;
+		--json)
+			json=true
+			shift
+			;;
+		*) die "usage: claude-ctl usage [--hours H] [--by session|profile] [--json]" ;;
+		esac
+	done
+	sessions=$(all_sessions)
+	# Same count as scripts/claude-usage: input + output + cache writes, each message id once (a reply is written
+	# on several lines with the same usage), here per profile and per session (subagent lines carry their lead's id)
+	result=$(while IFS= read -r dir; do
+		[ -d "$dir/projects" ] || continue
+		name=$(profile_name "$dir")
+		find "$dir/projects" -name '*.jsonl' -mmin "-$((hours * 60))" -exec rg -N --no-filename '"usage"' {} + 2>/dev/null |
+			jq -nRc --arg p "$name" --argjson since $((NOW - hours * 3600)) '
+				inputs | fromjson? | select(.type == "assistant" and .message.usage and .timestamp)
+				| select((.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdate) >= $since)
+				| {profile: $p, sid: .sessionId, id: (.message.id // .uuid),
+					tokens: (.message.usage | (.input_tokens // 0) + (.output_tokens // 0) + (.cache_creation_input_tokens // 0))}'
+	done < <(profile_dirs) | jq -sc --argjson sessions "$sessions" --argjson limits "$(limits_of "$sessions")" --argjson hours "$hours" \
+		--arg by "$by" --arg profiles "$(known_profiles)" '
+		unique_by([.profile, .id]) as $messages
+		| {
+			hours: $hours,
+			profiles: ([($profiles | split(" ")[] | select(. != "")), ($limits | keys[]), ($messages[].profile)] | unique | map(. as $p | {
+				profile: $p,
+				tokens: ([$messages[] | select(.profile == $p) | .tokens] | add // 0),
+				five_hour: $limits[$p].five_hour, seven_day: $limits[$p].seven_day
+			}))
+		}
+		+ if $by == "session" then {sessions: ($messages | group_by([.profile, .sid]) | map(.[0] as $m
+			| ([$sessions[] | select(.sid == $m.sid)][0] // {}) as $s
+			| {sid: $m.sid, profile: $m.profile, tokens: (map(.tokens) | add), title: $s.title, cwd: $s.cwd})
+			| sort_by(-.tokens))} else {} end')
+	if $json; then
+		echo "$result"
+		return
+	fi
+	jq -r '"tokens over the last \(.hours)h (input + output + cache writes)"' <<<"$result"
+	if [ "$by" = session ]; then
+		jq -r --arg home "$HOME" "$JQ_DEFS"'
+			["SESSION", "PROFILE", "TOKENS", "TITLE / CWD"],
+			(.sessions[] | [(.sid | short), .profile, (.tokens | human), (.title // (.cwd | tilde($home)) // "-")])
+			| map(gsub("\t"; " ")) | join("\t")' <<<"$result" | column -t -s $'\t'
+		echo
+	fi
+	jq -r "$JQ_DEFS"'
+		["PROFILE", "TOKENS", "5H", "5H RESETS", "7D", "7D RESETS"],
+		(.profiles[] | [.profile, (.tokens | human), (.five_hour.used_percentage | pct), (.five_hour.resets_at | clock),
+			(.seven_day.used_percentage | pct), (.seven_day.resets_at | clock)])
+		| join("\t")' <<<"$result" | column -t -s $'\t'
+}
+
+cmd_rules() {
+	local rules profile window at action to
+	rules=$(rules_json) || exit 1
+	case ${1:-show} in
+	show)
+		if [ "${2:-}" = --json ]; then
+			echo "$rules"
+		elif [ "$rules" = '{}' ]; then
+			echo "no rules ($RULES)"
+		else
+			jq -r 'to_entries[] | "\(.key)\t\(.value.window)\tat \(.value.at)%\t\(.value.action)\(
+				if .value.to then " to \(.value.to)" else "" end)"' <<<"$rules" | column -t -s $'\t'
+		fi
+		;;
+	set)
+		[ $# -ge 5 ] || die "usage: claude-ctl rules set <profile> <5h|7d> <percent> <warn|stop|move> [<to profile>]"
+		profile=$2 window=$3 at=$4 action=$5 to=${6:-}
+		profile_dir_or_die "$profile" >/dev/null || exit 1
+		case $window in 5h | 7d) ;; *) die "window must be 5h or 7d, not '$window'" ;; esac
+		case $at in '' | *[!0-9]*) die "percent must be a whole number from 1 to 100, not '$at'" ;; esac
+		[ "$at" -ge 1 ] && [ "$at" -le 100 ] || die "percent must be a whole number from 1 to 100, not '$at'"
+		case $action in
+		warn | stop) [ -z "$to" ] || die "$action takes no target profile" ;;
+		move)
+			[ -n "$to" ] || die "move needs the profile to move to"
+			[ "$to" != "$profile" ] || die "a move rule needs another profile than $profile"
+			profile_dir_or_die "$to" >/dev/null || exit 1
+			;;
+		*) die "action must be warn, stop or move, not '$action'" ;;
+		esac
+		write "$RULES" "$(jq --arg p "$profile" --arg w "$window" --argjson at "$at" --arg a "$action" --arg to "$to" \
+			'.[$p] = ({window: $w, at: $at, action: $a} + (if $to == "" then {} else {to: $to} end))' <<<"$rules")"
+		echo "rule for $profile: $window at $at% -> $action${to:+ to $to}"
+		;;
+	clear)
+		[ -n "${2:-}" ] || die "usage: claude-ctl rules clear <profile>"
+		jq -e --arg p "$2" 'has($p)' <<<"$rules" >/dev/null || die "no rule for $2"
+		write "$RULES" "$(jq --arg p "$2" 'del(.[$p])' <<<"$rules")"
+		echo "rule for $2 cleared"
+		;;
+	*) die "usage: claude-ctl rules [show [--json] | set <profile> <5h|7d> <percent> <warn|stop|move> [<to>] | clear <profile>]" ;;
+	esac
+}
+
+# Concurrent `watch` runs from several vc's: the first one acts, the others do nothing
+take_lock() {
+	mkdir -p "$CTL_DIR"
+	mkdir "$LOCK" 2>/dev/null && return 0
+	# A run that died (killed mid-move, machine asleep) leaves the lock behind: older than 5 min is stale
+	[ $((NOW - $(mtime "$LOCK"))) -ge 300 ] || return 1
+	rm -rf "$LOCK"
+	mkdir "$LOCK" 2>/dev/null
+}
+
+# Each action: printed (vc shows it) and, unless a dry run, logged for `claude-ctl events`
+report() {
+	echo "$1"
+	$DRY || printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >>"$EVENTS"
+}
+
+# Stop (or with $3 = move, move to $4) each controllable Claude of a profile in $1 (term<SEP>title lines)
+act_on() { # claudes rule-text action [to]
+	local term title out
+	[ -n "$1" ] || {
+		report "$2: no controllable Claudes to $3"
+		return
+	}
+	while IFS=$SEP read -r term title <&3; do
+		if $DRY; then
+			report "would $3 $term${title:+ ($title)}${4:+ to $4}: $2"
+		elif [ "$3" = move ]; then
+			if out=$("$SELF" move "$term" "$4" 2>&1 </dev/null); then
+				report "moved $term${title:+ ($title)} to $4: $2"
+			else
+				report "move of $term${title:+ ($title)} to $4 failed: $(tail -n 1 <<<"$out")"
+			fi
+		elif out=$("$SELF" stop "$term" --why "$2" 2>&1 </dev/null); then
+			report "stopped $term${title:+ ($title)}: $2"
+		else
+			report "stop of $term${title:+ ($title)} failed: $(tail -n 1 <<<"$out")"
+		fi
+	done 3<<<"$1"
+}
+
+cmd_watch() {
+	DRY=false
+	[ "${1:-}" = --dry-run ] && DRY=true
+	[ -s "$RULES" ] || return 0
+	if ! $DRY; then
+		take_lock || return 0
+		trap 'rm -rf "$LOCK"' EXIT
+	fi
+	local rules sessions limits fired firings firing profile window resets action to text blocked stoppable movable
+	rules=$(rules_json) || exit 1
+	sessions=$(all_sessions)
+	limits=$(limits_of "$sessions")
+	fired=$(read_json "$FIRED" '{}')
+	# Rules at or over their threshold that have not fired in this limit window. A window is known by its reset
+	# time; reports of it may differ by a little, so one within 30 min of a fired one is the same window.
+	firings=$(jq -c --argjson limits "$limits" --argjson fired "$fired" "$JQ_DEFS"'
+		. as $rules | to_entries[] | .key as $p | .value as $r
+		| select($r.window == "5h" or $r.window == "7d")
+		| over($rules; $limits; $p) as $text
+		| ($limits[$p][$r.window | wkey].resets_at // 0) as $resets
+		| select([$fired[] | select(.profile == $p and .window == $r.window
+			and ((.resets_at - $resets) | if . < 0 then -. else . end) < 1800)] | length == 0)
+		| {profile: $p, window: $r.window, resets: $resets, action: $r.action, to: ($r.to // ""), text: $text,
+			blocked: (if $r.action != "move" then ""
+				elif ($limits[$r.to] // {}) == {} then "no limits data for \($r.to)"
+				else (over($rules; $limits; $r.to) // "") end)}' <<<"$rules")
+	while IFS= read -r firing <&4; do
+		[ -n "$firing" ] || continue
+		IFS=$SEP read -r profile window resets action to text blocked < <(fields "$firing" profile window resets action to text blocked)
+		# A stop never ends the orchestrator: the user would lose the Claude that drives the others
+		stoppable=$(jq -r --arg p "$profile" "$JQ_DEFS"'.[] | select(.controllable and .profile == $p and (.orchestrator | not))
+			| fields(["term", "title"])' <<<"$sessions")
+		movable=$(jq -r --arg p "$profile" "$JQ_DEFS"'.[] | select(.controllable and .profile == $p)
+			| fields(["term", "title"])' <<<"$sessions")
+		case $action in
+		warn) report "warning: $text" ;;
+		stop) act_on "$stoppable" "$text" stop ;;
+		move)
+			if [ -n "$blocked" ]; then
+				report "$text: cannot move to $to ($blocked), stopping instead"
+				act_on "$stoppable" "$text" stop
+			else
+				act_on "$movable" "$text" move "$to"
+			fi
+			;;
+		esac
+		$DRY || fired=$(jq -c --arg key "$profile|$window|$resets" --arg p "$profile" --arg w "$window" \
+			--argjson resets "$resets" --arg a "$action" --argjson now "$NOW" \
+			'.[$key] = {profile: $p, window: $w, resets_at: $resets, action: $a, fired: $now}' <<<"$fired")
+	done 4<<<"$firings"
+	# Old firings go once their window is over (kept a week when the reset time was unknown)
+	$DRY || write "$FIRED" "$(jq -c --argjson now "$NOW" \
+		'with_entries(select([.value.resets_at, .value.fired + 604800] | max > $now))' <<<"$fired")"
+}
+
+cmd_events() {
+	local since
+	[ -f "$EVENTS" ] || return 0
+	case ${1:-} in
+	"")
+		cat "$EVENTS"
+		return
+		;;
+	--since) since=${2:-} ;;
+	*) die "usage: claude-ctl events [--since <30m|2h|1d|YYYY-MM-DD HH:MM>]" ;;
+	esac
+	case $since in
+	[0-9]*[smhd])
+		local count=${since%?} unit
+		case $count in *[!0-9]*) die "--since takes 30m, 2h, 1d or YYYY-MM-DD HH:MM, not '$since'" ;; esac
+		case $since in *s) unit=1 ;; *m) unit=60 ;; *h) unit=3600 ;; *d) unit=86400 ;; esac
+		since=$(jq -rn --argjson t $((NOW - count * unit)) '$t | strflocaltime("%Y-%m-%d %H:%M:%S")')
+		;;
+	[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*) ;;
+	*) die "--since takes 30m, 2h, 1d or YYYY-MM-DD HH:MM, not '$since'" ;;
+	esac
+	# Lines start with "YYYY-MM-DD HH:MM:SS", so a later line sorts after an earlier time
+	awk -v since="$since" '$0 >= since' "$EVENTS"
+}
+
+command=${1:-help}
+[ $# -gt 0 ] && shift
+case $command in
+list) cmd_list "$@" ;;
+start) cmd_start "$@" ;;
+send) cmd_send "$@" ;;
+read) cmd_read "$@" ;;
+interrupt) cmd_interrupt "$@" ;;
+stop) cmd_stop "$@" ;;
+resume) cmd_resume "$@" ;;
+move) cmd_move "$@" ;;
+usage) cmd_usage "$@" ;;
+rules) cmd_rules "$@" ;;
+watch) cmd_watch "$@" ;;
+events) cmd_events "$@" ;;
+help | -h | --help) usage ;;
+*)
+	usage >&2
+	exit 1
+	;;
+esac

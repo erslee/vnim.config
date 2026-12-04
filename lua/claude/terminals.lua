@@ -106,26 +106,103 @@ for lhs, step in pairs({ ["<C-S-[>"] = -1, ["<C-{>"] = -1, ["<C-S-]>"] = 1, ["<C
 	end, { desc = step > 0 and "Next Claude" or "Previous Claude" })
 end
 
--- Exited Claude: drop its buffer (which closes its windows); `vc` shows another Claude in its window
--- and quits with its last Claude
+-- <C-\>n/N/p/d/k/s/o: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits
+local function map_keys(buf, mode)
+	local keys = {
+		{
+			"n",
+			"New Claude",
+			function()
+				M.new("vertical")
+			end,
+		},
+		{
+			"N",
+			"New Claude in this window",
+			function()
+				M.new("vertical", { here = true })
+			end,
+		},
+		{
+			"p",
+			"New Claude from command",
+			function()
+				require("claude.launch").prompt()
+			end,
+		},
+		{
+			"d",
+			"New Claude in a folder",
+			function()
+				require("claude.folder").new_claude()
+			end,
+		},
+		{
+			"k",
+			"Toggle caffeinate",
+			function()
+				require("claude.caffeinate").toggle()
+			end,
+		},
+		{
+			"s",
+			"Claude info",
+			function()
+				require("claude.dashboard").open({ sidebar = true })
+			end,
+		},
+		{
+			"o",
+			"Toggle orchestrator",
+			function()
+				require("claude.orchestrator").toggle()
+			end,
+		},
+	}
+	for _, key in ipairs(keys) do
+		vim.keymap.set(mode, "<C-\\>" .. key[1], key[3], { buffer = buf, desc = key[2] })
+	end
+end
+
+-- `vc` keeps running when its last Claude exits (it quits with the orchestrator): its windows show what to do next
+local function show_hint(wins)
+	local hint = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(hint, 0, -1, false, {
+		"",
+		"  No Claude here",
+		"",
+		"  <C-\\>n new Claude · <C-\\>d in a folder · <C-\\>o orchestrator",
+	})
+	vim.bo[hint].modifiable = false
+	vim.bo[hint].bufhidden = "wipe"
+	map_keys(hint, "n")
+	for _, win in ipairs(wins) do
+		vim.api.nvim_win_set_buf(win, hint)
+	end
+end
+
+-- Exited Claude: drop its buffer (which closes its windows); `vc` shows another Claude in its window,
+-- or the hint after its last one
 local function close_exited(buf)
 	if shared_window() then
 		local others = vim.tbl_filter(function(term)
 			return term.buf ~= buf
 		end, M.live())
-		for _, win in ipairs(others[1] and vim.fn.win_findbuf(buf) or {}) do
-			vim.api.nvim_win_set_buf(win, others[1].buf)
+		local wins = vim.fn.win_findbuf(buf)
+		if others[1] then
+			for _, win in ipairs(wins) do
+				vim.api.nvim_win_set_buf(win, others[1].buf)
+			end
+		elseif #wins > 0 then
+			show_hint(wins)
 		end
 	end
 	if vim.api.nvim_buf_is_valid(buf) then
 		vim.api.nvim_buf_delete(buf, { force = true })
 	end
-	if shared_window() and #M.live() == 0 then
-		vim.cmd("qall")
-	end
 end
 
--- Focusing a Claude terminal goes straight to typing; <C-\>n/s/p/d/k work while typing
+-- Focusing a Claude terminal goes straight to typing
 local function setup_buffer(buf)
 	vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
 		buffer = buf,
@@ -137,24 +214,7 @@ local function setup_buffer(buf)
 			end)
 		end,
 	})
-	vim.keymap.set("t", "<C-\\>n", function()
-		M.new("vertical")
-	end, { buffer = buf, desc = "New Claude" })
-	vim.keymap.set("t", "<C-\\>N", function()
-		M.new("vertical", { here = true })
-	end, { buffer = buf, desc = "New Claude in this window" })
-	vim.keymap.set("t", "<C-\\>p", function()
-		require("claude.launch").prompt()
-	end, { buffer = buf, desc = "New Claude from command" })
-	vim.keymap.set("t", "<C-\\>d", function()
-		require("claude.folder").new_claude()
-	end, { buffer = buf, desc = "New Claude in a folder" })
-	vim.keymap.set("t", "<C-\\>k", function()
-		require("claude.caffeinate").toggle()
-	end, { buffer = buf, desc = "Toggle caffeinate" })
-	vim.keymap.set("t", "<C-\\>s", function()
-		require("claude.dashboard").open({ sidebar = true })
-	end, { buffer = buf, desc = "Claude info" })
+	map_keys(buf, "t")
 end
 
 -- In `vc` with tmux, a Claude runs in its own hidden tmux session and the terminal only shows it,

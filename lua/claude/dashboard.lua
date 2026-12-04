@@ -1,4 +1,5 @@
 -- Claude info buffer: limits, sessions, agents and loops, refreshed while visible
+local orchestrator = require("claude.orchestrator")
 local sessions = require("claude.sessions")
 local status = require("claude.status")
 local terminals = require("claude.terminals")
@@ -14,7 +15,8 @@ local NS = vim.api.nvim_create_namespace("claude-dashboard")
 local STATE_HL = { working = "DiagnosticInfo", waiting = "DiagnosticWarn", idle = "Comment" }
 
 local buf, timer
-local targets = {} -- line number -> terminal buffer to show, or a Claude running in tmux to attach
+-- line number -> terminal buffer to show, a Claude running in tmux to attach, or a function (the orchestrator popup)
+local targets = {}
 
 local function ago(timestamp)
 	local seconds = math.max(0, os.time() - (timestamp or os.time()))
@@ -125,6 +127,22 @@ local function add_all_limits(rows, all)
 	end
 end
 
+-- ◆ orchestrator, with its state and profile once its hooks have reported
+local function orchestrator_row(session, running)
+	local row = { { " \u{25c6} ", "Special" } }
+	if not running then
+		return vim.list_extend(row, { { "orchestrator", "Bold" }, { " · not running", "Comment" } })
+	end
+	local state = session and session.state
+	local title_hl = session and session.profile and status.profile_hl(session.profile) or "Bold"
+	table.insert(row, { (status.STATE_ICONS[state] or " ") .. " ", STATE_HL[state] })
+	table.insert(row, { "orchestrator", title_hl })
+	if session and session.profile then
+		table.insert(row, { " " .. session.profile, title_hl })
+	end
+	return row
+end
+
 local function build(width)
 	local live_bufs = {}
 	for _, term in ipairs(terminals.live()) do
@@ -132,12 +150,16 @@ local function build(width)
 			live_bufs[term.session_id] = term.buf
 		end
 	end
-	-- Background: Claudes still running in tmux that no Neovim shows (their `vc` was closed)
+	-- Background: Claudes still running in tmux that no Neovim shows (their `vc` was closed).
+	-- Not the orchestrator: it has its own line at the top, as every `vc` shows it in a popup.
 	local running = tmux.sessions()
+	local orchestrator_running = running[orchestrator.TERM_ID] ~= nil
+	running[orchestrator.TERM_ID] = nil
 	-- An idle Claude writes nothing, so one still running stays listed however old its files are.
 	-- Of the sessions sharing a running tmux term, only the one by_term picks is the Claude running there:
 	-- in_tmux maps just that one to its tmux session, for the filter, the group, the ○ marker and <CR> alike.
 	local recorded = sessions.all()
+	local orchestrator_session = orchestrator.session(recorded)
 	local in_tmux = {}
 	for term_id, tmux_session in pairs(running) do
 		local session = sessions.by_term(recorded, term_id)
@@ -146,7 +168,8 @@ local function build(width)
 		end
 	end
 	local all = vim.tbl_filter(function(session)
-		return live_bufs[session.session_id] ~= nil or in_tmux[session] ~= nil or sessions.is_recent(session)
+		return session.term ~= orchestrator.TERM_ID
+			and (live_bufs[session.session_id] ~= nil or in_tmux[session] ~= nil or sessions.is_recent(session))
 	end, recorded)
 
 	local counts, agents, loops = { working = 0, waiting = 0, idle = 0 }, 0, 0
@@ -156,15 +179,17 @@ local function build(width)
 		loops = loops + #session.loops
 	end
 
-	targets = {}
+	targets = { orchestrator.toggle }
 	local rows = {
+		orchestrator_row(orchestrator_session, orchestrator_running),
 		{ { " \u{f09d1} Claude", "Title" }, { "  updated " .. os.date("%H:%M:%S"), "Comment" } },
 		-- Two rows: the sidebar is too narrow for one
 		{ { " <CR> show · n new · d in a folder", "Comment" } },
 		{ { " p from a command · q close", "Comment" } },
 		{},
 	}
-	add_all_limits(rows, all)
+	-- Limits are per account: the orchestrator's report counts for its profile too
+	add_all_limits(rows, orchestrator_session and vim.list_extend({ orchestrator_session }, all) or all)
 	table.insert(rows, {
 		{ (" %d sessions · "):format(#all) },
 		{ ("%d working"):format(counts.working), STATE_HL.working },
@@ -235,7 +260,10 @@ local function show()
 		vim.notify("This session is not running in this Neovim", vim.log.levels.INFO)
 		return
 	end
-	if type(target) == "table" then
+	if type(target) == "function" then
+		target()
+		return
+	elseif type(target) == "table" then
 		terminals.attach(target)
 	else
 		terminals.show(target)

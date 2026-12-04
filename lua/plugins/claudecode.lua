@@ -65,6 +65,13 @@ return {
 			desc = "Toggle caffeinate (keep Mac awake)",
 		},
 		{
+			"<leader>ao",
+			function()
+				require("claude.orchestrator").toggle()
+			end,
+			desc = "Toggle orchestrator (vc)",
+		},
+		{
 			"<leader>aD",
 			function()
 				require("claude.dashboard").open()

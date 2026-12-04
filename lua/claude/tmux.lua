@@ -53,19 +53,24 @@ function M.shell_command(cwd)
 	return tmux({ "new-session", "-A", "-s", name, "-c", cwd })
 end
 
---- Running Claude sessions: term_id -> { clients = attached Neovims, cwd, launch? }
+--- Running Claude sessions: term_id -> { clients = attached Neovims, created = epoch seconds, cwd, launch? }
 function M.sessions()
 	if not M.available() then
 		return {}
 	end
-	local format = "#{session_name}\t#{session_attached}\t#{session_path}\t#{@launch}"
+	local format = "#{session_name}\t#{session_attached}\t#{session_created}\t#{session_path}\t#{@launch}"
 	local result = vim.system(tmux({ "list-sessions", "-F", format }), { text = true }):wait()
 	local sessions = {}
 	for line in (result.stdout or ""):gmatch("[^\n]+") do
-		local name, clients, cwd, launch = unpack(vim.split(line, "\t", { plain = true }))
+		local name, clients, created, cwd, launch = unpack(vim.split(line, "\t", { plain = true }))
 		local term_id = name:match("^claude%-(.+)$")
 		if term_id then
-			sessions[term_id] = { clients = tonumber(clients) or 0, cwd = cwd, launch = launch ~= "" and launch or nil }
+			sessions[term_id] = {
+				clients = tonumber(clients) or 0,
+				created = tonumber(created) or 0,
+				cwd = cwd,
+				launch = launch ~= "" and launch or nil,
+			}
 		end
 	end
 	return sessions

@@ -1,11 +1,14 @@
 -- Claude mode (`vc`): a Neovim holding only Claude terminals, restored per directory.
 -- Kept apart from persistence sessions so `vc` never overwrites the editor session of the same directory.
+local orchestrator = require("claude.orchestrator")
 local terminals = require("claude.terminals")
 
 local M = {}
 
 local STATE_FILE = vim.fn.stdpath("state") .. "/claude-mode.json"
 local SAVE_MS = 5000
+local WATCH_MS = 60000
+local CTL = vim.fn.stdpath("config") .. "/scripts/claude-ctl"
 
 local cwd = vim.fn.getcwd()
 local leaving = false
@@ -25,7 +28,27 @@ local function save()
 	end, terminals.snapshot())
 	local all = vim.fn.filereadable(STATE_FILE) == 1 and read_all() or {}
 	all[cwd] = #entries > 0 and entries or nil
+	-- Not a directory: the one orchestrator every `vc` shares, to resume on the profile it ran on
+	all.orchestrator = orchestrator.entry()
 	vim.fn.writefile({ vim.json.encode(all) }, STATE_FILE)
+end
+
+-- One pass of the limit rules (claude-ctl watch), which prints only what it did. Detached, and deaf to SIGPIPE
+-- once this Neovim's end of its output is gone, so quitting `vc` mid-run never cuts a stop or a move in half.
+-- Nothing goes to the orchestrator: it reads `claude-ctl events` when asked, so the watcher costs no tokens.
+local function watch()
+	if vim.fn.executable(CTL) ~= 1 then
+		return
+	end
+	local command = { "sh", "-c", 'trap "" PIPE; exec "$0" watch', CTL }
+	vim.system(command, { text = true, detach = true }, function(result)
+		local output = vim.trim(result.stdout or "")
+		if output ~= "" then
+			vim.schedule(function()
+				vim.notify(output, vim.log.levels.WARN, { title = "Claude limit rules" })
+			end)
+		end
+	end)
 end
 
 --- Restore this directory's Claude sessions (or start a new Claude) in one window,
@@ -35,7 +58,10 @@ function M.start()
 	local launch = vim.env.CLAUDE_MODE_ARGS
 	vim.env.CLAUDE_MODE_ARGS = nil -- not for the Claude terminals' environment
 	require("claude.caffeinate").start()
-	local saved = vim.fn.filereadable(STATE_FILE) == 1 and read_all()[cwd] or {}
+	local state = vim.fn.filereadable(STATE_FILE) == 1 and read_all() or {}
+	-- Hidden: <C-\>o / <leader>ao shows it in a popup
+	orchestrator.ensure(state.orchestrator)
+	local saved = state[cwd] or {}
 	if #saved > 0 then
 		for _, entry in ipairs(saved) do
 			terminals.restore(entry)
@@ -50,12 +76,23 @@ function M.start()
 	vim.cmd.startinsert()
 
 	local timer = vim.uv.new_timer()
-	timer:start(SAVE_MS, SAVE_MS, vim.schedule_wrap(save))
+	timer:start(
+		SAVE_MS,
+		SAVE_MS,
+		vim.schedule_wrap(function()
+			save()
+			orchestrator.quit_if_ended()
+		end)
+	)
+	-- First pass right away: a limit may have been reached while no `vc` was open
+	local watcher = vim.uv.new_timer()
+	watcher:start(0, WATCH_MS, vim.schedule_wrap(watch))
 	vim.api.nvim_create_autocmd("VimLeavePre", {
 		callback = function()
 			save()
 			leaving = true
 			timer:stop()
+			watcher:stop()
 		end,
 	})
 end
