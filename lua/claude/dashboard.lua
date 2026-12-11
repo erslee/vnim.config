@@ -266,6 +266,18 @@ local function jump(direction)
 	vim.api.nvim_win_set_cursor(0, { line, 0 })
 end
 
+--- Focus the info sidebar and move its cursor to the next (1) or previous (-1) session
+---@return boolean moved false when the info buffer is not shown in any window
+function M.move(step)
+	local win = buf and vim.api.nvim_buf_is_valid(buf) and vim.fn.bufwinid(buf) or -1
+	if win == -1 then
+		return false
+	end
+	vim.api.nvim_set_current_win(win)
+	jump(step)
+	return true
+end
+
 local function render()
 	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
 		return

@@ -97,13 +97,16 @@ function M.cycle(step)
 	M.show(live[(index - 1 + step) % #live + 1].buf)
 end
 
--- Ctrl-Shift-[ / Ctrl-Shift-]: previous / next Claude, from anywhere. They reach Neovim only from terminals
+-- Ctrl-Shift-[ / Ctrl-Shift-]: previous / next session in the info sidebar when it is open (<CR> there shows it),
+-- else previous / next Claude, from anywhere. They reach Neovim only from terminals
 -- that send them as their own keys (kitty keyboard protocol); elsewhere they arrive as Esc and Ctrl-],
 -- which these maps don't match, so Esc keeps working in Claude.
 for lhs, step in pairs({ ["<C-S-[>"] = -1, ["<C-{>"] = -1, ["<C-S-]>"] = 1, ["<C-}>"] = 1 }) do
 	vim.keymap.set({ "n", "t" }, lhs, function()
-		M.cycle(step)
-	end, { desc = step > 0 and "Next Claude" or "Previous Claude" })
+		if not require("claude.dashboard").move(step) then
+			M.cycle(step)
+		end
+	end, { desc = step > 0 and "Next session (sidebar) or Claude" or "Previous session (sidebar) or Claude" })
 end
 
 -- <C-\>n/N/p/d/k/s/o: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits.
