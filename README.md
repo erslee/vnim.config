@@ -159,8 +159,9 @@ the account's 5h / 7d limits. It turns orange when Claude waits for an answer.
 
 The Claude info buffer (`<leader>aD`) lists the Claude sessions running in this Neovim or in tmux, or active in the last
 12h, as a tree (a Claude idle for longer in another terminal is not listed): this Neovim's sessions first, then the ones
-elsewhere; within each, sessions without loops first, then the looping ones. Each session shows its name (the `/rename`
-title, else the title Claude generated), directory, model, context, cost and age, with its running agents and scheduled
+elsewhere; within each, sessions without loops first, then the looping ones. Each session shows a short word that names it (`fox`,
+`maple`: fixed for the session, the same word `claude-ctl` and the orchestrator accept, so "check fox" is enough), its title
+(the `/rename` title, else the one Claude generated), directory, model, context, cost and age, with its running agents and scheduled
 loops (`/loop`, cron) below it. The order stays fixed: by when each session started.
 
 **Start a Claude from a shell command**: `<leader>ap` (or `Ctrl-\ p`) asks for a command and opens it as a new Claude, e.g.
@@ -293,13 +294,13 @@ It drives them with [`claude-ctl`](#claude-ctl), which it may run without asking
 ### `claude-ctl`
 
 `scripts/claude-ctl` drives the `vc` Claudes from any shell; the orchestrator uses it, and so can you. Profiles are named
-as in the status line: `claude` is `~/.claude`, `<name>` is `~/.claude_<name>` or `~/.claude-<name>`. `<who>` is a session
-id, a term id, a unique prefix of either, or part of the title; no match or several matches is an error that lists them.
+as in the status line: `claude` is `~/.claude`, `<name>` is `~/.claude_<name>` or `~/.claude-<name>`. `<who>` is the session's
+name (its word in the sidebar), a session id, a term id, a unique prefix of either, or part of the title; no match or several matches is an error that lists them.
 Only Claudes running in the `vc` tmux server can be driven; the others show in `list` and `usage` only.
 
 | Command | Does |
 | --- | --- |
-| `list [--json]` | Every Claude: recent sessions (last 12h, like the sidebar), live tmux Claudes and stopped ones, with id, title, profile, directory, state, model, context, cost, agents, loops and whether it can be driven; marks the orchestrator |
+| `list [--json]` | Every Claude: recent sessions (last 12h, like the sidebar), live tmux Claudes and stopped ones, with name, id, title, profile, directory, state, model, context, cost, agents, loops and whether it can be driven; marks the orchestrator |
 | `start <dir>... [--profile P] [-- <claude args>]` | A new tmux Claude per directory, on the profile (default: the caller's); prints the term ids. They show in the sidebar under **Background** |
 | `send <who> <text>` | Types the text into the Claude and presses Enter, whatever it is doing, without asking |
 | `read <who> [--lines N]` | The last N (60) lines of its screen |

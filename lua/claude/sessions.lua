@@ -52,6 +52,16 @@ local function active_loops(loops)
 	end, loops)
 end
 
+local names
+
+--- A short word that names the session for the user and the orchestrator: picked from scripts/session-names by the
+--- first 8 hex digits of its id, the same way scripts/claude-ctl picks it, so both show the same name
+function M.name(session_id)
+	names = names or vim.fn.readfile(vim.fn.stdpath("config") .. "/scripts/session-names")
+	local number = tonumber((session_id or ""):sub(1, 8), 16)
+	return number and names[number % #names + 1]
+end
+
 local function load(session_id)
 	local base = M.dir .. "/" .. session_id
 	local meta = read_json(base .. ".meta.json") or {}
@@ -60,6 +70,7 @@ local function load(session_id)
 	local title = vim.trim(read_file(base .. ".title") or "")
 	return {
 		session_id = session_id,
+		name = M.name(session_id),
 		title = title ~= "" and title or nil,
 		-- Sessions recorded before "started" existed: when their meta was written (their last start or resume)
 		started = meta.started or mtime(base .. ".meta.json"),

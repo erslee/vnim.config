@@ -22,7 +22,7 @@ claude-ctl: list, start and drive the `vc` Claudes, per profile (~/.claude = "cl
   watch [--dry-run]                             one pass of the limit rules; prints what it did
   events [--since <30m|2h|1d|YYYY-MM-DD HH:MM>] what the watcher did
 
-<who>: session id, term id, a unique prefix of either, or part of the title.
+<who>: name (the word the sidebar shows), session id, term id, a unique prefix of either, or part of the title.
 EOF
 }
 
@@ -48,6 +48,9 @@ NOW=$(date +%s)
 JQ_DEFS='
 def pname: if . == null or . == "" then "claude"
 	else sub("/+$"; "") | split("/") | last | sub("^\\.?claude[-_.]?"; "") | if . == "" then "claude" else . end end;
+def hexnum: ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end));
+# Short name of a session: a word of scripts/session-names picked as lua/claude/sessions.lua name() picks it
+def word($words): if . == null or (test("^[0-9a-fA-F]{8}") | not) then null else $words[.[0:8] | hexnum % ($words | length)] end;
 def short: if . == null or . == "" then "-" else .[0:8] end;
 def wkey: {"5h": "five_hour", "7d": "seven_day"}[.];
 def human: if . >= 1000000 then "\(. / 100000 | floor / 10)M" elif . >= 1000 then "\(. / 100 | floor / 10)k" else tostring end;
@@ -207,7 +210,7 @@ all_sessions() {
 		sid=${file##*/}
 		session_line "${sid%.meta.json}"
 	done | jq -sc --argjson live "$(live_terms)" --argjson stopped "$(read_json "$STOPPED" '[]')" \
-		--argjson now "$NOW" --arg orchestrator "$ORCHESTRATOR" "$JQ_DEFS"'
+		--argjson now "$NOW" --arg orchestrator "$ORCHESTRATOR" --rawfile words "${SELF%/*}/session-names" "$JQ_DEFS"'
 		sort_by(.started, .sid) | . as $recorded
 		| map(.term as $t | .sid as $sid
 			| .lead = (.term == "" or ([$recorded[] | select(.term == $t)]
@@ -230,7 +233,8 @@ all_sessions() {
 				agents: 0, loops: 0, started: .stopped, updated: .stopped, lead: true, live: false, controllable: false,
 				recent: true
 			}]
-		| map(.orchestrator = (.term == $orchestrator))'
+		| ($words | split("\n") | map(select(. != ""))) as $words
+		| map(.orchestrator = (.term == $orchestrator) | .name = (.sid | word($words)))'
 }
 
 # What `list` shows: the sidebar's 12h rule, plus every live and every stopped Claude
@@ -238,14 +242,14 @@ listed() {
 	all_sessions | jq -c 'map(select(.recent or .live))'
 }
 
-# The one Claude <who> names among $1: session id, term id, a unique prefix of either, or part of the title.
+# The one Claude <who> names among $1: its name, session id, term id, a unique prefix of either, or part of the title.
 # Several matches or none: exits with a one-line reason.
 resolve_in() {
 	local matches count
-	[ -n "$2" ] || die "which Claude? give a session id, term id or title"
+	[ -n "$2" ] || die "which Claude? give a name, session id, term id or title"
 	matches=$(jq -c --arg who "$2" '
 		def lead: .lead != false;
-		[.[] | select(.sid == $who or (lead and .term == $who))] as $exact
+		[.[] | select(.sid == $who or (lead and .term == $who) or .name == ($who | ascii_downcase))] as $exact
 		| [.[] | select((.sid != "" and (.sid | startswith($who))) or (lead and (.term | startswith($who))))] as $prefix
 		| [.[] | select(.title != null and (.title | ascii_downcase | contains($who | ascii_downcase)))] as $title
 		| if ($exact | length) > 0 then $exact elif ($prefix | length) > 0 then $prefix else $title end
@@ -327,9 +331,9 @@ cmd_list() {
 		return
 	}
 	jq -r --arg home "$HOME" "$JQ_DEFS"'
-		["ID", "TERM", "PROFILE", "STATE", "MODEL", "CTX", "COST", "AGENTS", "LOOPS", "CTL", "TITLE / CWD"],
+		["NAME", "ID", "TERM", "PROFILE", "STATE", "MODEL", "CTX", "COST", "AGENTS", "LOOPS", "CTL", "TITLE / CWD"],
 		(sort_by(.orchestrator | not)[] | [
-			(.sid | short), (if .term == "" then "-" else .term end), (.profile // "-"), .state, (.model // "-"),
+			(.name // "-"), (.sid | short), (if .term == "" then "-" else .term end), (.profile // "-"), .state, (.model // "-"),
 			(.context | pct), (if .cost == null then "-" else "$\(.cost * 100 | round / 100)" end),
 			(.agents | tostring), (.loops | tostring), (if .controllable then "yes" else "no" end),
 			((if .orchestrator then "[orchestrator] " else "" end)

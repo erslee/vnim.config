@@ -65,6 +65,7 @@ local function session_node(session, live_buf, running)
 	local line = {
 		{ marker, "DiagnosticOk" },
 		{ (status.STATE_ICONS[session.state] or " ") .. " ", STATE_HL[session.state] },
+		{ session.name and (session.name .. " ") or "", "Identifier" },
 		{ session.title or vim.fn.fnamemodify(dir, ":t"), title_hl },
 	}
 	if session.profile then

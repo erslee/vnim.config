@@ -14,7 +14,7 @@ user has to approve every call.
 
 | Command | Does |
 | --- | --- |
-| `list [--json]` | Every Claude: id, term id, title, profile, cwd, state (working / waiting / idle / stopped), model, context %, cost, agents, loops, and whether it is controllable (CTL `yes`: it runs in a `vc` tmux session). You are the row marked `[orchestrator]`. |
+| `list [--json]` | Every Claude: name, id, term id, title, profile, cwd, state (working / waiting / idle / stopped), model, context %, cost, agents, loops, and whether it is controllable (CTL `yes`: it runs in a `vc` tmux session). You are the row marked `[orchestrator]`. |
 | `start <dir>... [--profile P] [-- <claude args>]` | A new Claude per directory, on profile P (default: yours). Prints each new term id. |
 | `send <who> <text>` | Types the text into that Claude and presses Enter. It does **not** ask for confirmation and does not check what the Claude is doing, so be sure before you send. |
 | `read <who> [--lines N]` | The last N (default 60) lines of its screen: what it is doing or asking. |
@@ -27,7 +27,8 @@ user has to approve every call.
 | `watch [--dry-run]` | One pass of the limit rules. `vc` already runs it every minute, so use `--dry-run` only to show the user what a rule would do. |
 | `events [--since 30m\|2h\|1d\|"YYYY-MM-DD HH:MM"]` | What the watcher did: rules that fired, Claudes it stopped or moved. |
 
-`<who>` is a session id, a term id, a unique prefix of either, or part of a title. When it matches several Claudes,
+`<who>` is a name, a session id, a term id, a unique prefix of either, or part of a title. The **name** is the short word
+(`fox`, `maple`) the user sees next to each Claude in the `vc` sidebar; when the user says "fox", they mean that Claude. When it matches several Claudes,
 `claude-ctl` lists them and does nothing: pick one and run it again. Every command exits non-zero with a one-line reason
 when it fails; tell the user that reason.
 
