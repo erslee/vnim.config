@@ -212,6 +212,7 @@ buffer and session restore all read what it records.
 
 - **Info sidebar** on the left: the [orchestrator](#orchestrator) at the top (`◆`, `<CR>` opens its popup), then the
   session tree described above. `▶` marks the Claude on screen, `●` one running hidden, `○` one running in the background.
+  `j`/`k` (and the arrow keys) move session by session and highlight the session under the cursor.
   `<CR>` shows that Claude on the right, `n` opens a new Claude, `d` one in a folder, `p` one from a command, `R` refreshes,
   `q` closes.
 - **One Claude window** on the right where the Claudes take turns; new Claudes open there instead of as splits.

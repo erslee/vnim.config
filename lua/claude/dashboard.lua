@@ -12,11 +12,14 @@ local BUF_NAME = "claude://status"
 local REFRESH_MS = 2000
 local SIDEBAR_WIDTH = 44
 local NS = vim.api.nvim_create_namespace("claude-dashboard")
+local NS_CURSOR = vim.api.nvim_create_namespace("claude-dashboard-cursor")
 local STATE_HL = { working = "DiagnosticInfo", waiting = "DiagnosticWarn", idle = "Comment" }
 
 local buf, timer
 -- line number -> terminal buffer to show, a Claude running in tmux to attach, or a function (the orchestrator popup)
 local targets = {}
+-- { first, last } line numbers of each session (the orchestrator line included), top to bottom
+local spans = {}
 
 local function ago(timestamp)
 	local seconds = math.max(0, os.time() - (timestamp or os.time()))
@@ -68,6 +71,7 @@ local function session_node(session, live_buf, running)
 		table.insert(line, { " " .. session.profile, title_hl })
 	end
 	return {
+		span = true,
 		target = live_buf
 			or running and { term_id = session.term, session_id = session.session_id, cwd = running.cwd, launch = running.launch },
 		line = line,
@@ -180,6 +184,7 @@ local function build(width)
 	end
 
 	targets = { orchestrator.toggle }
+	spans = { { 1, 1 } }
 	local rows = {
 		orchestrator_row(orchestrator_session, orchestrator_running),
 		{ { " \u{f09d1} Claude", "Title" }, { "  updated " .. os.date("%H:%M:%S"), "Comment" } },
@@ -211,7 +216,7 @@ local function build(width)
 		if #members > 0 then
 			table.insert(rows, {})
 			table.insert(rows, { { " " .. group, "Title" } })
-			tree.add(rows, targets, group_nodes(members, live_bufs, in_tmux), " ")
+			tree.add(rows, targets, group_nodes(members, live_bufs, in_tmux), " ", nil, spans)
 		end
 	end
 	if #all == 0 then
@@ -221,6 +226,44 @@ local function build(width)
 		table.insert(rows, { { " or in tmux, or active in the last 12h", "Comment" } })
 	end
 	return tree.render_lines(rows, width)
+end
+
+-- Highlight every line of the session under the cursor
+local function highlight_session()
+	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+		return
+	end
+	vim.api.nvim_buf_clear_namespace(buf, NS_CURSOR, 0, -1)
+	local win = vim.fn.bufwinid(buf)
+	if win == -1 then
+		return
+	end
+	local line = vim.api.nvim_win_get_cursor(win)[1]
+	for _, span in ipairs(spans) do
+		if line >= span[1] and line <= span[2] then
+			for row = span[1], span[2] do
+				vim.api.nvim_buf_set_extmark(buf, NS_CURSOR, row - 1, 0, { line_hl_group = "CursorLine" })
+			end
+			return
+		end
+	end
+end
+
+-- Move the cursor to the first line of the next (1) or previous (-1) session
+local function jump(direction)
+	local line = vim.api.nvim_win_get_cursor(0)[1]
+	for _ = 1, vim.v.count1 do
+		local found
+		for index = direction > 0 and 1 or #spans, direction > 0 and #spans or 1, direction do
+			local first = spans[index][1]
+			if direction > 0 and first > line or direction < 0 and first < line then
+				found = first
+				break
+			end
+		end
+		line = found or line
+	end
+	vim.api.nvim_win_set_cursor(0, { line, 0 })
 end
 
 local function render()
@@ -236,6 +279,7 @@ local function render()
 	for _, mark in ipairs(marks) do
 		vim.api.nvim_buf_set_extmark(buf, NS, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
 	end
+	highlight_session()
 end
 
 local function stop_timer()
@@ -288,9 +332,20 @@ local function create()
 		end,
 	})
 	vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, callback = stop_timer })
+	vim.api.nvim_create_autocmd("CursorMoved", { buffer = buf, callback = highlight_session })
 
 	local opts = { buffer = buf, nowait = true }
 	vim.keymap.set("n", "<CR>", show, opts)
+	for _, key in ipairs({ "j", "<Down>" }) do
+		vim.keymap.set("n", key, function()
+			jump(1)
+		end, vim.tbl_extend("force", opts, { desc = "Next session" }))
+	end
+	for _, key in ipairs({ "k", "<Up>" }) do
+		vim.keymap.set("n", key, function()
+			jump(-1)
+		end, vim.tbl_extend("force", opts, { desc = "Previous session" }))
+	end
 	vim.keymap.set("n", "R", render, opts)
 	vim.keymap.set("n", "n", function()
 		terminals.new("vertical")

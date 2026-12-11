@@ -34,10 +34,12 @@ function M.render_lines(rows, width)
 	return lines, marks
 end
 
---- Append nodes as tree rows; every row of a node (and of its children) gets the node's target in `targets`
----@param nodes { line: table, details?: table[], children?: table[], target?: any }[]
-function M.add(rows, targets, nodes, prefix, target)
+--- Append nodes as tree rows; every row of a node (and of its children) gets the node's target in `targets`.
+--- A node with `span` set adds { first, last } (its rows, children included) to `spans`.
+---@param nodes { line: table, details?: table[], children?: table[], target?: any, span?: boolean }[]
+function M.add(rows, targets, nodes, prefix, target, spans)
 	for index, node in ipairs(nodes) do
+		local first = #rows + 1
 		local last = index == #nodes
 		local node_target = node.target or target
 		table.insert(rows, vim.list_extend({ { prefix .. (last and "└─ " or "├─ "), "NonText" } }, node.line))
@@ -48,7 +50,10 @@ function M.add(rows, targets, nodes, prefix, target)
 			table.insert(rows, vim.list_extend({ { inner .. (has_children and "│ " or "  "), "NonText" } }, detail))
 			targets[#rows] = node_target
 		end
-		M.add(rows, targets, node.children or {}, inner, node_target)
+		M.add(rows, targets, node.children or {}, inner, node_target, spans)
+		if node.span and spans then
+			table.insert(spans, { first, #rows })
+		end
 	end
 end
 
