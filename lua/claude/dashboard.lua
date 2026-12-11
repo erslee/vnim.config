@@ -336,6 +336,7 @@ local function create()
 
 	local opts = { buffer = buf, nowait = true }
 	vim.keymap.set("n", "<CR>", show, opts)
+	vim.keymap.set("n", "<2-LeftMouse>", show, opts)
 	for _, key in ipairs({ "j", "<Down>" }) do
 		vim.keymap.set("n", key, function()
 			jump(1)
