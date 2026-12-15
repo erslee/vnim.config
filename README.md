@@ -301,9 +301,9 @@ Only Claudes running in the `vc` tmux server can be driven; the others show in `
 | Command | Does |
 | --- | --- |
 | `list [--json]` | Every Claude: recent sessions (last 12h, like the sidebar), live tmux Claudes and stopped ones, with name, id, title, profile, directory, state, model, context, cost, agents, loops and whether it can be driven; marks the orchestrator |
-| `start <dir>... [--profile P] [-- <claude args>]` | A new tmux Claude per directory, on the profile (default: the caller's); prints the term ids. They show in the sidebar under **Background** |
+| `start <dir>... [--profile P] [--prompt <text>] [-- <claude args>]` | A new tmux Claude per directory, on the profile (default: the caller's); prints the term ids. They show in the sidebar under **Background**. With `--prompt`, waits (60 s) until each is ready and types the text; types nothing into one on the folder-trust dialog |
 | `send <who> <text>` | Types the text into the Claude and presses Enter, whatever it is doing, without asking |
-| `read <who> [--lines N]` | The last N (60) lines of its screen |
+| `read <who> [--lines N] [--clean]` | The last N (60) lines of its screen; `--clean` drops blank and border lines |
 | `interrupt <who>` | Esc: stops its current turn, agents included |
 | `stop <who> [--why <text>]` | `/exit`, killed after 10 s; remembered in `~/.local/state/claude-ctl/stopped.json` |
 | `resume <who> \| --profile P \| --all` | Brings stopped Claudes back with their conversation, directory, launch arguments and profile |

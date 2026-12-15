@@ -10,9 +10,10 @@ usage() {
 claude-ctl: list, start and drive the `vc` Claudes, per profile (~/.claude = "claude", ~/.claude_<n> = "<n>")
 
   list [--json]                                 recorded Claudes (last 12h), live tmux Claudes, stopped ones
-  start <dir>... [--profile P] [-- <args>]     new tmux Claude per dir; prints its term id
+  start <dir>... [--profile P] [--prompt T] [-- <args>]   new tmux Claude per dir; prints its term id;
+                                                with --prompt, types T into each once it is ready (60 s)
   send <who> <text>                             types text into the Claude and presses Enter (no confirmation)
-  read <who> [--lines N]                        last N (60) lines of its screen
+  read <who> [--lines N] [--clean]              last N (60) lines of its screen; --clean drops blank and border lines
   interrupt <who>                               Esc: stops its current turn, agents included
   stop <who> [--why <text>]                     /exit (killed after 10 s); remembered for resume
   resume <who> | --profile P | --all            restarts stopped Claudes on their profile
@@ -41,6 +42,8 @@ DEFAULT_DIR=$HOME/.claude
 ORCHESTRATOR=orchestrator
 SEP=$'\x1f'
 NOW=$(date +%s)
+# How long `start --prompt` waits for its new Claudes to come up
+READY_SEC=60
 
 # Shared jq definitions.
 # pname: profile name of a config dir as lua/claude/profiles.lua name() gives it, with "claude" for ~/.claude
@@ -319,6 +322,60 @@ remove_status_files() { # term
 	done
 }
 
+# State the hooks of a term's Claude report (scripts/claude-status); nothing before its SessionStart hook ran,
+# which an untrusted folder holds back until the trust dialog is answered
+term_state() { # term
+	local file base state
+	for file in "$STATUS_DIR"/*.meta.json; do
+		[ -e "$file" ] || continue
+		jq -e --arg term "$1" '.term == $term' "$file" >/dev/null 2>&1 || continue
+		base=${file%.meta.json}
+		state=$(slurp "$base.state" | tr -d '[:space:]')
+		echo "${state:-idle}"
+		return 0
+	done
+}
+
+screen() { # term
+	tm capture-pane -p -J -t "=claude-$1:" 2>/dev/null
+}
+
+# Wait until a new Claude can take a prompt: its hooks report it idle and no dialog waits for a choice.
+# When it cannot, prints why: Enter on the folder-trust dialog picks "No, exit", so nothing may be typed there.
+wait_ready() { # term deadline (in $SECONDS)
+	local shown
+	while [ "$SECONDS" -lt "$2" ]; do
+		if ! tm has-session -t "=claude-$1" 2>/dev/null || pane_dead "$1"; then
+			echo "it ended before it was ready"
+			return 1
+		fi
+		shown=$(screen "$1")
+		case $shown in *"I trust this folder"*)
+			echo "it waits on the folder-trust dialog"
+			return 1
+			;;
+		esac
+		if [ "$(term_state "$1")" = idle ]; then
+			# SessionStart runs while the screen is still drawn: let it settle, then look once more
+			sleep 1
+			case $(screen "$1") in *[Ee]"nter to confirm"*)
+				echo "a dialog waits for a choice on its screen"
+				return 1
+				;;
+			esac
+			return 0
+		fi
+		sleep 1
+	done
+	echo "it was not ready after $READY_SEC s"
+	return 1
+}
+
+# Screen lines without trailing blanks, empty lines and lines that are only rules (Claude's prompt box, separators)
+clean_lines() {
+	sed -E 's/[[:space:]]+$//' | grep -v -E '^$|^[─━╌╍┄┅═ ]+$'
+}
+
 cmd_list() {
 	local sessions
 	sessions=$(listed)
@@ -343,12 +400,17 @@ cmd_list() {
 }
 
 cmd_start() {
-	local dirs=() config_dir="" launch="" arg dir name n=1
+	local dirs=() names=() config_dir="" launch="" prompt="" arg dir name n=1 ready_by why failed=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--profile)
 			[ -n "${2:-}" ] || die "--profile needs a profile name"
 			config_dir=$(profile_dir_or_die "$2") || exit 1
+			shift 2
+			;;
+		--prompt)
+			[ -n "${2:-}" ] || die "--prompt needs the text to type"
+			prompt=$2
 			shift 2
 			;;
 		--)
@@ -365,7 +427,7 @@ cmd_start() {
 			;;
 		esac
 	done
-	[ ${#dirs[@]} -gt 0 ] || die "usage: claude-ctl start <dir>... [--profile P] [-- <claude args>]"
+	[ ${#dirs[@]} -gt 0 ] || die "usage: claude-ctl start <dir>... [--profile P] [--prompt <text>] [-- <claude args>]"
 	config_dir=${config_dir:-$(caller_dir)}
 	for dir in "${dirs[@]}"; do
 		while tm has-session -t "=claude-ctl-$NOW-$n" 2>/dev/null; do
@@ -374,8 +436,21 @@ cmd_start() {
 		name="ctl-$NOW-$n"
 		new_claude "$name" "$dir" "$config_dir" "$launch" || die "tmux could not start a Claude in $dir"
 		echo "$name $dir"
+		names+=("$name")
 		n=$((n + 1))
 	done
+	[ -n "$prompt" ] || return 0
+	# They come up side by side, so one deadline covers them all
+	ready_by=$((SECONDS + READY_SEC))
+	for name in "${names[@]}"; do
+		if why=$(wait_ready "$name" "$ready_by") && type_line "$name" "$prompt"; then
+			echo "$name: prompt sent"
+		else
+			echo "claude-ctl: $name: ${why:-could not type into it}; prompt not sent" >&2
+			failed=1
+		fi
+	done
+	return "$failed"
 }
 
 cmd_send() {
@@ -387,16 +462,31 @@ cmd_send() {
 }
 
 cmd_read() {
-	[ $# -ge 1 ] || die "usage: claude-ctl read <who> [--lines N]"
-	local term lines=60
-	if [ "${2:-}" = --lines ]; then
-		case ${3:-} in '' | *[!0-9]*) die "--lines needs a number" ;; esac
-		lines=$3
-	fi
-	term=$(controllable_term "$1") || exit 1
+	[ $# -ge 1 ] || die "usage: claude-ctl read <who> [--lines N] [--clean]"
+	local who=$1 term lines=60 clean=false depth
+	shift
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--lines)
+			case ${2:-} in '' | *[!0-9]*) die "--lines needs a number" ;; esac
+			lines=$2
+			shift 2
+			;;
+		--clean)
+			clean=true
+			shift
+			;;
+		*) die "usage: claude-ctl read <who> [--lines N] [--clean]" ;;
+		esac
+	done
+	term=$(controllable_term "$who") || exit 1
+	# --clean counts only the lines it keeps, so it looks further back
+	depth=$lines
+	$clean && depth=$((lines * 3))
 	# The screen ends in blank lines below Claude's prompt box: drop them before taking the last N
-	tm capture-pane -p -J -t "=claude-$term:" -S "-$lines" |
-		awk '{ line[NR] = $0 } NF { last = NR } END { for (i = 1; i <= last; i++) print line[i] }' | tail -n "$lines"
+	tm capture-pane -p -J -t "=claude-$term:" -S "-$depth" |
+		awk '{ line[NR] = $0 } NF { last = NR } END { for (i = 1; i <= last; i++) print line[i] }' |
+		if $clean; then clean_lines; else cat; fi | tail -n "$lines"
 }
 
 cmd_interrupt() {

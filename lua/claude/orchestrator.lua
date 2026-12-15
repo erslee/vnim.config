@@ -25,12 +25,15 @@ local launched
 -- A resume that failed: never saved again, or every `vc` would retry it
 local failed_sid
 
--- Its instructions and its one permission come on its command line, so no profile needs setting up for it.
+-- Its instructions, its skills (.claude/skills of this config, loaded from the added dir) and its one permission come
+-- on its command line, so no profile needs setting up for it.
 -- Kept as the session's launch arguments too: claude-ctl restarts it with them when a rule moves it.
 local function launch_args()
 	return table.concat({
 		"--append-system-prompt-file",
 		vim.fn.shellescape(SCRIPTS .. "/orchestrator-prompt.md"),
+		"--add-dir",
+		vim.fn.shellescape(vim.fn.stdpath("config")),
 		"--allowedTools",
 		vim.fn.shellescape("Bash(" .. SCRIPTS .. "/claude-ctl:*)"),
 		"-n",
