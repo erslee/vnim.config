@@ -38,6 +38,11 @@ local function launch_args()
 		vim.fn.shellescape("Bash(" .. SCRIPTS .. "/claude-ctl:*)"),
 		"-n",
 		M.TERM_ID,
+		-- It only drives claude-ctl by a playbook: Sonnet does; effort set, as the user's default may be higher
+		"--model",
+		"sonnet",
+		"--effort",
+		"medium",
 	}, " ")
 end
 
