@@ -54,12 +54,9 @@ function M.shell_command(cwd)
 end
 
 --- Command for a terminal showing the shell kept next to a Claude (<C-\>t), started in cwd the first time.
---- Closing the terminal only detaches; the session-closed hook ends the shell when its Claude's session closes.
+--- Closing the terminal only detaches; a session-closed hook (scripts/claude-tmux.conf) ends it with its Claude.
 function M.claude_shell_command(term_id, cwd)
-	local hook =
-		'run-shell \'tmux -S "#{socket_path}" kill-session -t "=term-#{hook_session_name}" 2>/dev/null || true\''
-	local name = "term-" .. session_name(term_id)
-	return tmux({ "set-hook", "-g", "session-closed", hook, ";", "new-session", "-A", "-s", name, "-c", cwd })
+	return tmux({ "new-session", "-A", "-s", "term-" .. session_name(term_id), "-c", cwd })
 end
 
 --- Running Claude sessions: term_id -> { clients = attached Neovims, created = epoch seconds, cwd, launch? }
