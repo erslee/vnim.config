@@ -146,7 +146,7 @@ Also `<leader>:` command history · `<leader>n` notification history · `<leader
 | `<leader>ak` | Toggle caffeinate (keep the Mac awake) |
 
 While typing in a Claude terminal: `Ctrl-\ n` new Claude in a split, `Ctrl-\ N` in this window, `Ctrl-\ p` from a command,
-`Ctrl-\ d` in a folder, `Ctrl-\ s` info sidebar, `Ctrl-\ k` caffeinate, `Ctrl-\ o` the orchestrator (in `vc`).
+`Ctrl-\ d` in a folder, `Ctrl-\ t` shell next to this Claude (in `vc`), `Ctrl-\ s` info sidebar, `Ctrl-\ k` caffeinate, `Ctrl-\ o` the orchestrator (in `vc`).
 Switching to a Claude puts you straight into typing. `Ctrl-Shift-[` / `Ctrl-Shift-]` move to the previous / next
 session in the info sidebar (`<CR>` there shows it) or, with no sidebar open, show the previous / next Claude of
 this Neovim, from anywhere (needs a terminal with the kitty keyboard protocol, e.g. Ghostty, kitty or WezTerm; elsewhere
@@ -254,6 +254,7 @@ vc --model haiku --permission-mode auto    # arguments for a new Claude (used on
 | `Ctrl-\ N` | `<leader>an` | New Claude in the current window |
 | `Ctrl-\ p` | `<leader>ap` | New Claude from a pasted command |
 | `Ctrl-\ d` | `<leader>aw` | New Claude in a folder you pick |
+| `Ctrl-\ t` | | Shell next to this Claude: a split to its right, in its folder. Closing the split keeps the shell (`Ctrl-\ t` shows it again); it ends when its Claude ends |
 | `Ctrl-\ s` | `<leader>aD` | Info sidebar |
 | `Ctrl-\ k` | `<leader>ak` | Toggle caffeinate |
 | `Ctrl-\ o` | `<leader>ao` | Toggle the orchestrator popup (also from inside it) |

@@ -12,6 +12,8 @@ M.MAIN_TERM_ID = "main-" .. vim.fn.getpid()
 -- config_dir? (profile it was started with) }
 local terms = {}
 local counter = 0
+-- term_id -> buffer showing that Claude's shell (<C-\>t)
+local shells = {}
 -- Session id a terminal was resumed with: covers the gap before its hooks report again
 local main_resumed_session_id
 
@@ -43,6 +45,7 @@ local function usable(win)
 		and vim.api.nvim_win_get_config(win).relative == ""
 		and not vim.w[win].claude_info_sidebar
 		and not vim.w[win].claude_usage
+		and not vim.w[win].claude_shell
 end
 
 --- The window to show a Claude in: the current one unless it is the info sidebar or the usage chart
@@ -139,6 +142,13 @@ local function map_keys(buf, mode)
 			"New Claude in a folder",
 			function()
 				require("claude.folder").new_claude()
+			end,
+		},
+		{
+			"t",
+			"Shell next to this Claude",
+			function()
+				M.shell()
 			end,
 		},
 		{
@@ -299,6 +309,75 @@ function M.open(layout, opts)
 	else
 		vim.cmd.startinsert()
 	end
+end
+
+--- Show the shell of the current Claude in a split to its right, in its folder, starting it the first time.
+--- It runs in tmux: closing its window keeps it, and it ends when its Claude does (lua/claude/tmux.lua).
+function M.shell()
+	local current = vim.api.nvim_get_current_buf()
+	local shown = vim.api.nvim_win_get_buf(M.claude_window())
+	local claude
+	for _, term in ipairs(M.live()) do
+		if shells[term.term_id] == current or (term.buf == shown and not claude) then
+			claude = term
+		end
+	end
+	local running = claude and tmux.sessions()[claude.term_id]
+	if not running then
+		vim.notify("No Claude running in tmux here to open a shell for", vim.log.levels.WARN)
+		return
+	end
+	local buf = shells[claude.term_id]
+	local win = buf and vim.fn.bufwinid(buf) or -1
+	if win ~= -1 then
+		vim.api.nvim_set_current_win(win)
+		return
+	end
+	-- One shell split: after switching Claudes it shows the new one's shell
+	local shell_win = vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(function(w)
+		return vim.w[w].claude_shell
+	end)
+	if shell_win then
+		vim.api.nvim_set_current_win(shell_win)
+	else
+		local claude_win = vim.fn.bufwinid(claude.buf)
+		vim.api.nvim_set_current_win(claude_win ~= -1 and claude_win or M.claude_window())
+		vim.cmd("rightbelow vsplit")
+		vim.w.claude_shell = true
+	end
+	if buf then
+		vim.api.nvim_win_set_buf(0, buf)
+		vim.cmd.startinsert()
+		return
+	end
+	vim.cmd.enew()
+	buf = vim.api.nvim_get_current_buf()
+	local term_id = claude.term_id
+	shells[term_id] = buf
+	vim.fn.jobstart(tmux.claude_shell_command(term_id, running.cwd), {
+		term = true,
+		on_exit = function()
+			vim.schedule(function()
+				-- Its window goes too (deleting the buffer would leave the current one showing an empty buffer);
+				-- the last window of the tab can't close
+				for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+					pcall(vim.api.nvim_win_close, win, true)
+				end
+				if vim.api.nvim_buf_is_valid(buf) then
+					vim.api.nvim_buf_delete(buf, { force = true })
+				end
+			end)
+		end,
+	})
+	vim.api.nvim_create_autocmd("BufWipeout", {
+		buffer = buf,
+		once = true,
+		callback = function()
+			shells[term_id] = nil
+		end,
+	})
+	setup_buffer(buf)
+	vim.cmd.startinsert()
 end
 
 --- Start a new Claude, first asking which profile (config dir) when there is more than one
