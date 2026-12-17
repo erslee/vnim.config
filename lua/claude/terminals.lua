@@ -311,7 +311,7 @@ function M.open(layout, opts)
 	end
 end
 
---- Show the shell of the current Claude in a split to its right, in its folder, starting it the first time.
+--- Toggle the shell of the current Claude in a split to its right, in its folder, starting it the first time.
 --- It runs in tmux: closing its window keeps it, and it ends when its Claude does (lua/claude/tmux.lua).
 function M.shell()
 	local current = vim.api.nvim_get_current_buf()
@@ -329,8 +329,10 @@ function M.shell()
 	end
 	local buf = shells[claude.term_id]
 	local win = buf and vim.fn.bufwinid(buf) or -1
+	-- Shown: the key hides it (it keeps running) and goes back to its Claude
 	if win ~= -1 then
-		vim.api.nvim_set_current_win(win)
+		vim.api.nvim_win_close(win, false)
+		M.show(claude.buf)
 		return
 	end
 	-- One shell split: after switching Claudes it shows the new one's shell
@@ -360,8 +362,8 @@ function M.shell()
 			vim.schedule(function()
 				-- Its window goes too (deleting the buffer would leave the current one showing an empty buffer);
 				-- the last window of the tab can't close
-				for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-					pcall(vim.api.nvim_win_close, win, true)
+				for _, shell_win in ipairs(vim.fn.win_findbuf(buf)) do
+					pcall(vim.api.nvim_win_close, shell_win, true)
 				end
 				if vim.api.nvim_buf_is_valid(buf) then
 					vim.api.nvim_buf_delete(buf, { force = true })

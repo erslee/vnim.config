@@ -254,7 +254,7 @@ vc --model haiku --permission-mode auto    # arguments for a new Claude (used on
 | `Ctrl-\ N` | `<leader>an` | New Claude in the current window |
 | `Ctrl-\ p` | `<leader>ap` | New Claude from a pasted command |
 | `Ctrl-\ d` | `<leader>aw` | New Claude in a folder you pick |
-| `Ctrl-\ t` | | Shell next to this Claude: a split to its right, in its folder. Closing the split keeps the shell (`Ctrl-\ t` shows it again); it ends when its Claude ends |
+| `Ctrl-\ t` | | Shell next to this Claude: a split to its right, in its folder. `Ctrl-\ t` again hides it; the shell keeps running and the key shows it again; it ends when its Claude ends |
 | `Ctrl-\ s` | `<leader>aD` | Info sidebar |
 | `Ctrl-\ k` | `<leader>ak` | Toggle caffeinate |
 | `Ctrl-\ o` | `<leader>ao` | Toggle the orchestrator popup (also from inside it) |
