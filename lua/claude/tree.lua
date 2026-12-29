@@ -35,8 +35,8 @@ function M.render_lines(rows, width)
 end
 
 --- Append nodes as tree rows; every row of a node (and of its children) gets the node's target in `targets`.
---- A node with `span` set adds { first, last } (its rows, children included) to `spans`.
----@param nodes { line: table, details?: table[], children?: table[], target?: any, span?: boolean }[]
+--- A node with `span` set adds { first, last, span } (its rows, children included, and its id) to `spans`.
+---@param nodes { line: table, details?: table[], children?: table[], target?: any, span?: string }[]
 function M.add(rows, targets, nodes, prefix, target, spans)
 	for index, node in ipairs(nodes) do
 		local first = #rows + 1
@@ -52,7 +52,7 @@ function M.add(rows, targets, nodes, prefix, target, spans)
 		end
 		M.add(rows, targets, node.children or {}, inner, node_target, spans)
 		if node.span and spans then
-			table.insert(spans, { first, #rows })
+			table.insert(spans, { first, #rows, node.span })
 		end
 	end
 end

@@ -18,8 +18,10 @@ local STATE_HL = { working = "DiagnosticInfo", waiting = "DiagnosticWarn", idle 
 local buf, timer
 -- line number -> terminal buffer to show, a Claude running in tmux to attach, or a function (the orchestrator popup)
 local targets = {}
--- { first, last } line numbers of each session (the orchestrator line included), top to bottom
+-- { first, last, session id } line numbers of each session (the orchestrator line included), top to bottom
 local spans = {}
+-- Session id of the Claude on screen (▶), if any
+local active
 
 local function ago(timestamp)
 	local seconds = math.max(0, os.time() - (timestamp or os.time()))
@@ -72,7 +74,7 @@ local function session_node(session, live_buf, running)
 		table.insert(line, { " " .. session.profile, title_hl })
 	end
 	return {
-		span = true,
+		span = session.session_id,
 		target = live_buf
 			or running and { term_id = session.term, session_id = session.session_id, cwd = running.cwd, launch = running.launch },
 		line = line,
@@ -185,7 +187,13 @@ local function build(width)
 	end
 
 	targets = { orchestrator.toggle }
-	spans = { { 1, 1 } }
+	spans = { { 1, 1, orchestrator.TERM_ID } }
+	active = nil
+	for session_id, live_buf in pairs(live_bufs) do
+		if vim.fn.bufwinid(live_buf) ~= -1 and (not active or live_buf == vim.api.nvim_get_current_buf()) then
+			active = session_id
+		end
+	end
 	local rows = {
 		orchestrator_row(orchestrator_session, orchestrator_running),
 		{ { " \u{f09d1} Claude", "Title" }, { "  updated " .. os.date("%H:%M:%S"), "Comment" } },
@@ -229,6 +237,27 @@ local function build(width)
 	return tree.render_lines(rows, width)
 end
 
+local function span_at(line)
+	for _, span in ipairs(spans) do
+		if line >= span[1] and line <= span[2] then
+			return span
+		end
+	end
+end
+
+-- After a redraw the sessions may be on other lines. While the user is in the sidebar the cursor stays on the session
+-- it was on (selected, `offset` lines into it); otherwise it goes to the Claude on screen.
+local function restore_cursor(win, selected, offset)
+	local wanted = win ~= vim.api.nvim_get_current_win() and active or selected
+	for _, span in ipairs(spans) do
+		if span[3] == wanted then
+			local line = wanted == selected and math.min(span[1] + offset, span[2]) or span[1]
+			vim.api.nvim_win_set_cursor(win, { line, 0 })
+			return
+		end
+	end
+end
+
 -- Highlight every line of the session under the cursor
 local function highlight_session()
 	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
@@ -239,14 +268,9 @@ local function highlight_session()
 	if win == -1 then
 		return
 	end
-	local line = vim.api.nvim_win_get_cursor(win)[1]
-	for _, span in ipairs(spans) do
-		if line >= span[1] and line <= span[2] then
-			for row = span[1], span[2] do
-				vim.api.nvim_buf_set_extmark(buf, NS_CURSOR, row - 1, 0, { line_hl_group = "CursorLine" })
-			end
-			return
-		end
+	local span = span_at(vim.api.nvim_win_get_cursor(win)[1])
+	for row = span and span[1] or 1, span and span[2] or 0 do
+		vim.api.nvim_buf_set_extmark(buf, NS_CURSOR, row - 1, 0, { line_hl_group = "CursorLine" })
 	end
 end
 
@@ -284,6 +308,8 @@ local function render()
 		return
 	end
 	local win = vim.fn.bufwinid(buf)
+	local line = win ~= -1 and vim.api.nvim_win_get_cursor(win)[1] or 1
+	local selected = span_at(line)
 	local lines, marks = build(win ~= -1 and vim.api.nvim_win_get_width(win) or SIDEBAR_WIDTH)
 	vim.bo[buf].modifiable = true
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -291,6 +317,9 @@ local function render()
 	vim.api.nvim_buf_clear_namespace(buf, NS, 0, -1)
 	for _, mark in ipairs(marks) do
 		vim.api.nvim_buf_set_extmark(buf, NS, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+	end
+	if win ~= -1 then
+		restore_cursor(win, selected and selected[3], selected and line - selected[1])
 	end
 	highlight_session()
 end
