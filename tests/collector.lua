@@ -26,7 +26,7 @@ local cases = {
 		"a Claude with another loop",
 		live("otter", DAY),
 		{
-			session("otter", nil, { loops = { { prompt = "/log-guard", created = NOW } } }),
+			session("otter", nil, { loops = { { prompt = "/nightly-check", created = NOW } } }),
 		},
 		"start",
 		false,

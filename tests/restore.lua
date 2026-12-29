@@ -34,7 +34,7 @@ local cases = {
 	{ "no age limit outside vc", facts({ active = NOW - 10 * DAY, max_age = false }), "resume" },
 	{ "same loop runs elsewhere", facts({ loops = { { prompt = "/review:tick" } }, open = { t = silver } }),
 		"skip its loop already runs in silver" },
-	{ "another loop runs", facts({ loops = { { prompt = "/log-guard" } }, open = { t = silver } }), "resume" },
+	{ "another loop runs", facts({ loops = { { prompt = "/nightly-check" } }, open = { t = silver } }), "resume" },
 	{ "same words in another folder", facts({ loops = { { prompt = "check the PR" } }, open = { t = plain } }), "resume" },
 }
 for _, case in ipairs(cases) do
@@ -51,7 +51,7 @@ for launch, want in pairs({
 	["--resume a7e1 --verbose 'fix it'"] = "--verbose",
 	["--add-dir /a '/b c' --model=opus do\\ it"] = "--add-dir /a '/b c' --model=opus",
 	["-c --name \"my --bare x\" -- --not-an-option"] = "--name \"my --bare x\"",
-	["/loop 1h /log-guard"] = "nil",
+	["/loop 1h /nightly-check"] = "nil",
 	[""] = "nil",
 }) do
 	-- Act / Assert

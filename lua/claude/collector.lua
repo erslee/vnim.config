@@ -79,7 +79,8 @@ end
 local function start()
 	-- The skill and its connectors belong to ~/.claude, which needs CLAUDE_CONFIG_DIR unset
 	local command = ("claude %s %s"):format(LAUNCH, vim.fn.shellescape(PROMPT))
-	local cwd = vim.fn.expand("~/dev")
+	local projects = vim.fn.expand("~/dev")
+	local cwd = vim.fn.isdirectory(projects) == 1 and projects or vim.fn.expand("~")
 	local env = { NVIM_CLAUDE_TERM = M.TERM_ID }
 	if tmux.start(M.TERM_ID, command, cwd, env, LAUNCH, { "CLAUDE_CONFIG_DIR" }) then
 		-- Records of earlier runs under this term id; the new one has not reported yet

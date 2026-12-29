@@ -51,7 +51,7 @@ Name Claudes by their NAME column (the word the sidebar shows) when you talk to 
 ## Handing a task to a Claude
 
 "spawn a new claude for this PR", "hand both to fox", "send it the draft", and any project work the user asks of
-you ("check how log-guard merges", "why is CI red on #476"): you do none of it yourself, a Claude in that repo does.
+you ("check how nightly-check merges", "why is CI red on #476"): you do none of it yourself, a Claude in that repo does.
 Prefer a running Claude that already works in that repo and is idle; start a new one otherwise.
 
 The other Claude sees only the text you type, nothing of this conversation, so the task has to stand on its own:

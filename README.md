@@ -30,8 +30,8 @@ Neovim 0.12+, git, a Nerd Font, tmux (optional, keeps `vc` Claudes running), [ri
 [yazi](https://yazi-rs.github.io/), [lazygit](https://github.com/jesseduffield/lazygit) and the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI.
 LSP servers, formatters and debuggers are installed by Mason on first start.
 
-On a new machine, [SETUP.md](SETUP.md) walks through everything outside this repo (tools, `vc`, Claude profiles and hooks);
-ask Claude Code to follow it.
+On a new machine, run `~/.config/nvim/setup.sh`: it sets up everything outside this repo (tools, `vc`, Claude profiles and
+hooks), asking before each change. [SETUP.md](SETUP.md) explains the steps.
 
 ## Hotkeys
 
@@ -291,6 +291,11 @@ It drives them with [`claude-ctl`](#claude-ctl), which it may run without asking
 - **No polling**: it does not watch usage on a loop, so it spends no tokens while nothing happens. The limit rules are
   applied by a script (see [Limit rules](#limit-rules)); ask it what the watcher did and it reads `claude-ctl events`.
 - It asks before stopping or moving Claudes you did not name, and never stops or moves itself.
+
+### Attention list
+
+`Ctrl-\ a` lists what needs you, from your PRs, messages, mail, tickets and Claudes; the top bar counts it. A separate Claude
+collects it on a schedule. It is optional and set up per person: [how to make yours](extras/attention-collector/README.md).
 
 ### `claude-ctl`
 

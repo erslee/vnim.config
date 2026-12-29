@@ -1,18 +1,29 @@
 # Setting up this config on a new machine
 
-Instructions for Claude Code (or a person) to set up everything this config needs on a new Mac. Ask Claude:
-"set up my Neovim config, follow ~/.config/nvim/SETUP.md".
+**The quick way**: put this repo at `~/.config/nvim` and run the wizard. It asks before every change, can be run again at any
+time, and backs up the files it edits:
 
-**For Claude:** work through the steps in order. Every step is safe to repeat: check first, change only what is missing,
-and never overwrite or remove what the user already has. Back up every file before editing it. Ask the user only for what
-needs them (a login, a choice between profiles). At the end, report each step as done, already there, or skipped, with the reason.
+```sh
+git clone https://github.com/erslee/vnim.config.git ~/.config/nvim   # move a config you already have away first
+~/.config/nvim/setup.sh
+```
+
+`setup.sh <step>` runs one step: `tools`, `config`, `vc`, `profiles`, `hooks`, `collector` or `check`.
+
+Or ask Claude Code: "set up my Neovim config, follow ~/.config/nvim/SETUP.md". The rest of this file is for Claude, and for
+anyone who wants to know what the steps do.
+
+**For Claude:** work through the steps in order. Where a step names a `setup.sh --yes` command, tell the user what it
+changes, then run it. Every step is safe to repeat: check first, change only what is missing, and never overwrite or remove
+what the user already has. Back up every file before editing it. Ask the user only for what needs them (a login, a choice
+between profiles). At the end, report each step as done, already there, or skipped, with the reason.
 
 ## 1. Tools
 
 Check each with `command -v <tool>`, and install only the missing ones with Homebrew (install Homebrew first if it is missing):
 
 ```sh
-brew install neovim git tmux jq ripgrep fd yazi lazygit node
+brew install neovim git tmux jq ripgrep fd yazi lazygit node gh
 brew install --cask font-jetbrains-mono-nerd-font
 ```
 
@@ -32,23 +43,12 @@ It must live at `~/.config/nvim`: the Claude hooks, `vc` and `claude-ctl` call i
 
 Make sure the scripts are executable: `chmod +x ~/.config/nvim/scripts/claude-status ~/.config/nvim/scripts/claude-usage ~/.config/nvim/scripts/claude-ctl`.
 
-Install the plugins without opening a window: `nvim --headless "+Lazy! sync" +qa`. Mason installs the LSP servers and
+Install the plugins at the versions in `lazy-lock.json`: `setup.sh --yes config`. Mason installs the LSP servers and
 formatters on the first real start.
 
 ## 3. The `vc` command
 
-Add this to `~/.zshrc` if no `vc()` function is defined there yet (`grep -n 'vc()' ~/.zshrc`):
-
-```zsh
-# Claude mode: a Neovim dedicated to Claude Code (see ~/.config/nvim/README.md)
-vc() { CLAUDE_MODE_ARGS="${(j: :)${(q)@}}" nvim --cmd "let g:claude_mode = 1"; }
-```
-
-If the user's shell is bash rather than zsh, add to `~/.bashrc` instead:
-
-```bash
-vc() { CLAUDE_MODE_ARGS="$*" nvim --cmd "let g:claude_mode = 1"; }
-```
+`setup.sh --yes vc` adds the function to `~/.zshrc` (`~/.bashrc` when the user's shell is bash), if none is defined there yet.
 
 ## 4. Claude profiles
 
@@ -67,26 +67,10 @@ uses when there is more than one.
 The status lines, the info sidebar, the token chart, session restore and the limit rules all read what
 `scripts/claude-status` records. Every profile needs it in its own `settings.json`.
 
-For each profile folder from step 4, merge the hooks into `<profile>/settings.json` (created if missing). The script below
-keeps every existing setting and hook, adds only what is missing, and backs up the file first:
+`setup.sh --yes hooks` merges the hooks into `settings.json` of every profile folder from step 4 (created if missing). It keeps
+every existing setting and hook, adds only what is missing, and backs up the file first.
 
-```sh
-add_hooks() {
-	local file="$1/settings.json" cmd="~/.config/nvim/scripts/claude-status"
-	[ -f "$file" ] || echo '{}' >"$file"
-	cp "$file" "$file.bak.$(date +%Y%m%d%H%M%S)"
-	jq --arg cmd "$cmd" '
-		.statusLine //= { type: "command", command: ($cmd + " statusline") }
-		| reduce ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "Notification",
-		          "Stop", "SubagentStart", "SubagentStop") as $event (.;
-			if ([.hooks[$event][]?.hooks[]?.command] | any(contains("claude-status"))) then .
-			else .hooks[$event] += [{ hooks: [{ type: "command", command: ($cmd + " hook") }] }] end)
-	' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
-}
-for dir in ~/.claude ~/.claude_* ~/.claude-*; do [ -d "$dir" ] && add_hooks "$dir"; done
-```
-
-If a profile already has a different `statusLine`, the script leaves it alone: tell the user, and ask whether to replace it
+If a profile already has a different `statusLine`, the wizard leaves it alone: tell the user, and ask whether to replace it
 with `~/.config/nvim/scripts/claude-status statusline` (the per-terminal status lines and the limits shown in `vc` need it).
 
 ## 6. Limit rules (optional)
@@ -101,11 +85,15 @@ each, run for example:
 (`claude` is the default profile's name; other profiles go by the part after `.claude_` / `.claude-`.)
 Skip this when the user has no preference: without rules nothing is watched.
 
-## 7. Check
+## 7. Attention collector (optional)
 
-- `nvim --headless -c 'lua require("claude.mode"); require("claude.orchestrator"); print("ok")' -c qa` prints `ok`.
-- `~/.config/nvim/scripts/claude-ctl list` runs without an error.
-- `jq . <profile>/settings.json` parses for every profile.
+A Claude that lists in `vc` what needs the user, from their PRs, messages, mail and tickets. It costs tokens all day and
+reads private data, so explain that and ask first; see [its README](extras/attention-collector/README.md). The user runs
+`setup.sh collector` in their own terminal, as it asks for their ids.
+
+## 8. Check
+
+- `setup.sh check` reports no problem.
 - Tell the user to open a new terminal, run `vc` in a project folder and press `Ctrl-\ o` to open the orchestrator.
 
 Nothing in `~/.local/state/` needs copying from another machine: it holds this machine's running sessions and saved layouts.
