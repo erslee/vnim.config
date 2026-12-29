@@ -471,14 +471,9 @@ function M.attach(saved, opts)
 	})
 end
 
---- Reopen a saved terminal: attach to it if it still runs in tmux, else resume its conversation
---- with the arguments it was launched with
----@param saved { layout?: string, session_id?: string, launch?: string, cwd?: string, term_id?: string, config_dir?: string }
-function M.restore(saved)
-	if saved.term_id and shared_window() and tmux.sessions()[saved.term_id] then
-		M.attach(saved, { focus = false })
-		return
-	end
+--- Resume the conversation of a saved terminal (lua/claude/restore.lua decides which ones)
+---@param saved { layout?: string, session_id?: string, launch?: string, cwd?: string, config_dir?: string }
+function M.resume(saved)
 	local resume = saved.session_id and ("--resume " .. saved.session_id) or "--continue"
 	local args = resume .. (saved.launch and (" " .. saved.launch) or "")
 	if saved.layout == "main" then

@@ -4,7 +4,9 @@ local alerts = require("claude.alerts")
 local attention = require("claude.attention")
 local collector = require("claude.collector")
 local orchestrator = require("claude.orchestrator")
+local restore = require("claude.restore")
 local terminals = require("claude.terminals")
+local tmux = require("claude.tmux")
 
 local M = {}
 
@@ -64,14 +66,11 @@ function M.start()
 	vim.env.CLAUDE_MODE_ARGS = nil -- not for the Claude terminals' environment
 	require("claude.caffeinate").start()
 	local state = vim.fn.filereadable(STATE_FILE) == 1 and read_all() or {}
+	tmux.load_hooks()
 	-- Hidden: <C-\>o / <leader>ao shows it in a popup
 	orchestrator.ensure(state.orchestrator)
-	local saved = state[cwd] or {}
-	if #saved > 0 then
-		for _, entry in ipairs(saved) do
-			terminals.restore(entry)
-		end
-	else
+	restore.all(state[cwd] or {})
+	if #terminals.live() == 0 then
 		terminals.open("vertical", { focus = false, launch = launch ~= "" and launch or nil })
 	end
 	-- Sidebar first so it spans the full height; the usage chart then spans the full width below

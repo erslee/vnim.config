@@ -11,10 +11,7 @@ local function restore_claude_terminals()
 	if not ok then
 		return
 	end
-	local terminals = require("claude.terminals")
-	for _, term in ipairs(saved) do
-		terminals.restore(term)
-	end
+	require("claude.restore").all(saved)
 end
 
 return {

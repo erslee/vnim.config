@@ -52,7 +52,7 @@ JQ_DEFS='
 def pname: if . == null or . == "" then "claude"
 	else sub("/+$"; "") | split("/") | last | sub("^\\.?claude[-_.]?"; "") | if . == "" then "claude" else . end end;
 def hexnum: ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end));
-# Short name of a session: a word of scripts/session-names picked as lua/claude/sessions.lua name() picks it
+# Short name of a session until scripts/claude-status gave it its own: picked as lua/claude/sessions.lua name() picks it
 def word($words): if . == null or (test("^[0-9a-fA-F]{8}") | not) then null else $words[.[0:8] | hexnum % ($words | length)] end;
 def short: if . == null or . == "" then "-" else .[0:8] end;
 def wkey: {"5h": "five_hour", "7d": "seven_day"}[.];
@@ -201,6 +201,16 @@ session_line() {
 		}'
 }
 
+# Names scripts/claude-status gave the sessions: {session id: word}
+names_json() {
+	local files=("$STATUS_DIR"/*.name)
+	[ -e "${files[0]}" ] || {
+		echo '{}'
+		return
+	}
+	jq -Rnc 'reduce inputs as $word ({}; .[input_filename | split("/") | last | rtrimstr(".name")] = $word)' "${files[@]}"
+}
+
 # Every recorded session, every live tmux Claude (also those whose hooks never reported) and every Claude
 # claude-ctl stopped, as one JSON array. Agent-team teammates share their lead's term; the earliest started is the
 # lead, and only the lead is controllable (keys typed into the tmux session reach it). The orchestrator is the
@@ -213,7 +223,8 @@ all_sessions() {
 		sid=${file##*/}
 		session_line "${sid%.meta.json}"
 	done | jq -sc --argjson live "$(live_terms)" --argjson stopped "$(read_json "$STOPPED" '[]')" \
-		--argjson now "$NOW" --arg orchestrator "$ORCHESTRATOR" --rawfile words "${SELF%/*}/session-names" "$JQ_DEFS"'
+		--argjson now "$NOW" --arg orchestrator "$ORCHESTRATOR" --rawfile words "${SELF%/*}/session-names" \
+		--argjson names "$(names_json)" "$JQ_DEFS"'
 		sort_by(.started, .sid) | . as $recorded
 		| map(.term as $t | .sid as $sid
 			| .lead = (.term == "" or ([$recorded[] | select(.term == $t)]
@@ -237,7 +248,7 @@ all_sessions() {
 				recent: true
 			}]
 		| ($words | split("\n") | map(select(. != ""))) as $words
-		| map(.orchestrator = (.term == $orchestrator) | .name = (.sid | word($words)))'
+		| map(.orchestrator = (.term == $orchestrator) | .name = ($names[.sid] // (.sid | word($words))))'
 }
 
 # What `list` shows: the sidebar's 12h rule, plus every live and every stopped Claude

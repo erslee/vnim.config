@@ -11,6 +11,8 @@ input=$(cat)
 sid=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)
 [ -z "$sid" ] && exit 0
 base="$STATE_DIR/$sid"
+NAMES=$STATE_DIR/names
+WORDS=$(dirname "$0")/session-names
 
 # Atomic write so Neovim never reads a half-written file
 write() {
@@ -28,7 +30,41 @@ write_meta() {
 		'{session_id, cwd, nvim: $nvim, term: $term, config_dir: $config_dir, started: $started}' <<<"$input")"
 }
 
-# Session name for the info sidebar: the /rename title, else the title Claude generated for the session
+# Each session gets a word of its own as its name: names/<word> holds the id of the session that has it, <id>.name the
+# word. It starts at the word its id picks (as in lua/claude/sessions.lua) and takes the next one while a recorded
+# session has it.
+claim_name() { # session id
+	local count first i word holder
+	count=$(grep -c . "$WORDS")
+	[[ $1 =~ ^[0-9a-fA-F]{8} ]] && [ "$count" -gt 0 ] || return
+	first=$((16#${1:0:8} % count))
+	for ((i = 0; i < count; i++)); do
+		word=$(sed -n "$(((first + i) % count + 1))p" "$WORDS")
+		# noclobber: of two sessions starting at once only one gets the word
+		if ! (set -C && echo "$1" >"$NAMES/$word") 2>/dev/null; then
+			holder=$(<"$NAMES/$word")
+			[ "$holder" != "$1" ] && [ -f "$STATE_DIR/$holder.meta.json" ] && continue
+			write "$NAMES/$word" "$1"
+		fi
+		write "$STATE_DIR/$1.name" "$word"$'\n'
+		return
+	done
+}
+
+ensure_name() {
+	# First time: the sessions already recorded choose first, oldest first, so they keep the names they show
+	if mkdir "$NAMES" 2>/dev/null; then
+		local other
+		while read -r other; do
+			claim_name "$other"
+		done < <(jq -r '"\(.started // 0) \(.session_id)"' "$STATE_DIR"/*.meta.json 2>/dev/null | sort -n | cut -d' ' -f2)
+	fi
+	local word=""
+	[ -f "$base.name" ] && word=$(<"$base.name")
+	[ -n "$word" ] && [ -f "$NAMES/$word" ] && [ "$(<"$NAMES/$word")" = "$sid" ] || claim_name "$sid"
+}
+
+# Session title for the info sidebar: the /rename title, else the title Claude generated for the session
 write_title() {
 	local transcript title
 	transcript=$(jq -r '.transcript_path // empty' <<<"$input")
@@ -94,10 +130,13 @@ hook)
 	case "$(jq -r '.hook_event_name' <<<"$input")" in
 	SessionStart)
 		write_meta
+		rm -f "$base.ended"
+		ensure_name
 		write "$base.state" idle
 		write_title
 		;;
 	UserPromptSubmit)
+		ensure_name
 		write "$base.state" working
 		write_title
 		;;
@@ -121,7 +160,15 @@ hook)
 			"$(jq -c --argjson now "$(date +%s)" '{type: .agent_type, started: $now}' <<<"$input")"
 		;;
 	SubagentStop) rm -f "$base.agents/$(jq -r '.agent_id' <<<"$input")" ;;
-	SessionEnd) rm -rf "$base.meta.json" "$base.status.json" "$base.state" "$base.title" "$base.agents" "$base.loops" ;;
+	SessionEnd)
+		rm -rf "$base.meta.json" "$base.status.json" "$base.state" "$base.title" "$base.agents"
+		# "other": cut off by a kill or a reboot, so `vc` may resume it, and Claude Code then brings its loops back.
+		# Any other reason: it was exited, and `vc` leaves it closed (lua/claude/restore.lua).
+		if [ "$(jq -r '.reason // "other"' <<<"$input")" != other ]; then
+			rm -rf "$base.loops"
+			write "$base.ended" ""
+		fi
+		;;
 	esac
 	;;
 esac

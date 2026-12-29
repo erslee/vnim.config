@@ -13,6 +13,15 @@ local function tmux(args)
 	return vim.list_extend({ "tmux", "-L", SOCKET, "-f", CONFIG }, args)
 end
 
+--- A running server never reads the config again, so one started before the config got its session-closed hook
+--- would keep the shells of ended Claudes: load it now
+function M.load_hooks()
+	local shown = vim.system(tmux({ "show-hooks", "-g", "session-closed" }), { text = true }):wait()
+	if shown.code == 0 and not shown.stdout:find("kill-session", 1, true) then
+		vim.system(tmux({ "source-file", CONFIG })):wait()
+	end
+end
+
 -- The session is named after the terminal id the Claude reports in its hooks (NVIM_CLAUDE_TERM)
 local function session_name(term_id)
 	return "claude-" .. term_id

@@ -55,12 +55,26 @@ end
 
 local names
 
---- A short word that names the session for the user and the orchestrator: picked from scripts/session-names by the
---- first 8 hex digits of its id, the same way scripts/claude-ctl picks it, so both show the same name
+--- A short word that names the session for the user and the orchestrator. scripts/claude-status gives each session its
+--- own; until then the word picked by the first 8 hex digits of its id, the same way scripts/claude-ctl picks it
 function M.name(session_id)
+	local own = session_id and read_file(M.dir .. "/" .. session_id .. ".name")
+	if own then
+		return vim.trim(own)
+	end
 	names = names or vim.fn.readfile(vim.fn.stdpath("config") .. "/scripts/session-names")
 	local number = tonumber((session_id or ""):sub(1, 8), 16)
 	return number and names[number % #names + 1]
+end
+
+--- Whether its Claude was exited (not cut off by a reboot or a kill) and has not run since
+function M.ended(session_id)
+	return vim.uv.fs_stat(M.dir .. "/" .. session_id .. ".ended") ~= nil
+end
+
+--- Loops of a session, also of one that was cut off
+function M.loops(session_id)
+	return active_loops(read_entries(M.dir .. "/" .. session_id .. ".loops"))
 end
 
 local function load(session_id)
@@ -88,7 +102,7 @@ local function load(session_id)
 		rate_limits = status.rate_limits,
 		reported = mtime(base .. ".status.json"),
 		agents = read_entries(base .. ".agents"),
-		loops = active_loops(read_entries(base .. ".loops")),
+		loops = M.loops(session_id),
 		updated = math.max(mtime(base .. ".meta.json"), mtime(base .. ".state"), mtime(base .. ".status.json")),
 	}
 end
@@ -115,13 +129,15 @@ function M.all()
 	return sessions
 end
 
---- Remove the records of a terminal whose Claude was killed: its SessionEnd hook, which removes them, never ran
+--- Remove the records of a terminal whose Claude was killed for good, and mark it ended so nothing restores it:
+--- its SessionEnd hook cannot tell that from a reboot
 function M.forget(term_id)
 	for _, session in ipairs(M.all()) do
 		if session.term == term_id then
 			for _, suffix in ipairs({ "meta.json", "status.json", "state", "title", "agents", "loops" }) do
 				vim.fn.delete(M.dir .. "/" .. session.session_id .. "." .. suffix, "rf")
 			end
+			vim.fn.writefile({}, M.dir .. "/" .. session.session_id .. ".ended")
 		end
 	end
 end
