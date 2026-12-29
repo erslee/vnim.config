@@ -38,6 +38,7 @@ local function read_entries(path)
 		for name in vim.fs.dir(path) do
 			local entry = read_json(path .. "/" .. name) or {}
 			entry.id = name
+			entry.created = mtime(path .. "/" .. name)
 			table.insert(entries, entry)
 		end
 	end
@@ -112,6 +113,17 @@ function M.all()
 		return a.session_id < b.session_id
 	end)
 	return sessions
+end
+
+--- Remove the records of a terminal whose Claude was killed: its SessionEnd hook, which removes them, never ran
+function M.forget(term_id)
+	for _, session in ipairs(M.all()) do
+		if session.term == term_id then
+			for _, suffix in ipairs({ "meta.json", "status.json", "state", "title", "agents", "loops" }) do
+				vim.fn.delete(M.dir .. "/" .. session.session_id .. "." .. suffix, "rf")
+			end
+		end
+	end
 end
 
 --- Whether the session wrote anything in the last 12h (for display only: an idle Claude may still run)

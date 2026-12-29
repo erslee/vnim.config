@@ -112,7 +112,7 @@ for lhs, step in pairs({ ["<C-S-[>"] = -1, ["<C-{>"] = -1, ["<C-S-]>"] = 1, ["<C
 	end, { desc = step > 0 and "Next session (sidebar) or Claude" or "Previous session (sidebar) or Claude" })
 end
 
--- <C-\>n/N/p/d/k/s/o: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits.
+-- <C-\>n/N/p/d/k/s/o/a: in Claude terminals while typing, and on the hint left when `vc`'s last Claude exits.
 -- buf nil maps them for every window (`vc`, below).
 local function map_keys(buf, mode)
 	local keys = {
@@ -170,6 +170,13 @@ local function map_keys(buf, mode)
 			"Toggle orchestrator",
 			function()
 				require("claude.orchestrator").toggle()
+			end,
+		},
+		{
+			"a",
+			"What needs you",
+			function()
+				require("claude.attention").toggle()
 			end,
 		},
 	}
@@ -384,7 +391,7 @@ end
 
 --- Start a new Claude, first asking which profile (config dir) when there is more than one
 ---@param layout "vertical"|"horizontal"
----@param opts? { launch?: string, cwd?: string, here?: boolean, focus?: boolean }
+---@param opts? { args?: string, launch?: string, cwd?: string, here?: boolean, focus?: boolean }
 function M.new(layout, opts)
 	profiles.choose(function(config_dir)
 		M.open(layout, vim.tbl_extend("force", opts or {}, { config_dir = config_dir }))

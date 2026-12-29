@@ -72,6 +72,13 @@ return {
 			desc = "Toggle orchestrator (vc)",
 		},
 		{
+			"<leader>aA",
+			function()
+				require("claude.attention").toggle()
+			end,
+			desc = "What needs you (attention list)",
+		},
+		{
 			"<leader>aD",
 			function()
 				require("claude.dashboard").open()

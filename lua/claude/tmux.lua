@@ -41,6 +41,13 @@ function M.start(term_id, command, cwd, env, launch, unset)
 	return vim.system(tmux(args)):wait().code == 0
 end
 
+--- End a session, only while it is still the one created at `created`: another `vc` may have replaced it meanwhile
+function M.kill(term_id, created)
+	local target = "=" .. session_name(term_id)
+	local same = ("#{==:#{session_created},%d}"):format(created)
+	vim.system(tmux({ "if-shell", "-F", "-t", target .. ":", same, "kill-session -t " .. target })):wait()
+end
+
 --- Command for a terminal showing the session (a tmux client: closing it only detaches)
 function M.attach_command(term_id)
 	return tmux({ "attach-session", "-t", "=" .. session_name(term_id) })

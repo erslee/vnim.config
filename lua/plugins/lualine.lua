@@ -244,6 +244,7 @@ return {
               require("claude.caffeinate").toggle()
             end,
           },
+          require("claude.attention").component,
           {
             function()
               return require("session.autosave").status()

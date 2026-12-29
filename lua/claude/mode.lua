@@ -1,5 +1,8 @@
 -- Claude mode (`vc`): a Neovim holding only Claude terminals, restored per directory.
 -- Kept apart from persistence sessions so `vc` never overwrites the editor session of the same directory.
+local alerts = require("claude.alerts")
+local attention = require("claude.attention")
+local collector = require("claude.collector")
 local orchestrator = require("claude.orchestrator")
 local terminals = require("claude.terminals")
 
@@ -8,6 +11,8 @@ local M = {}
 local STATE_FILE = vim.fn.stdpath("state") .. "/claude-mode.json"
 local SAVE_MS = 5000
 local WATCH_MS = 60000
+-- Restored Claudes report their loops only once they are up: one of them may be the attention collector
+local COLLECTOR_DELAY_MS = 30000
 local CTL = vim.fn.stdpath("config") .. "/scripts/claude-ctl"
 
 local cwd = vim.fn.getcwd()
@@ -81,12 +86,22 @@ function M.start()
 		SAVE_MS,
 		vim.schedule_wrap(function()
 			save()
+			alerts.claudes()
 			orchestrator.quit_if_ended()
 		end)
 	)
 	-- First pass right away: a limit may have been reached while no `vc` was open
 	local watcher = vim.uv.new_timer()
-	watcher:start(0, WATCH_MS, vim.schedule_wrap(watch))
+	watcher:start(
+		0,
+		WATCH_MS,
+		vim.schedule_wrap(function()
+			watch()
+			attention.refresh()
+			collector.renew()
+		end)
+	)
+	vim.defer_fn(collector.ensure, COLLECTOR_DELAY_MS)
 	vim.api.nvim_create_autocmd("VimLeavePre", {
 		callback = function()
 			save()
