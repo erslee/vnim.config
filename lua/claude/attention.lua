@@ -9,7 +9,7 @@ local BADGES = {
 	normal = { "needs you", "DiagnosticWarn" },
 	fyi = { "to know", "Comment" },
 }
-local HINTS = "⏎ open · d done · s snooze · y copy draft · a ask Claude"
+local HINTS = { { "⏎", "open" }, { "d", "done" }, { "s", "snooze" }, { "y", "copy draft" }, { "a", "ask Claude" }, { "q", "close" } }
 
 ---@type { read_at?: integer, items: table[] }?
 local data
@@ -74,6 +74,7 @@ end
 local function format(entry)
 	local badge = BADGES[entry.item.priority]
 	return {
+		{ entry.item.new and "● " or "  ", "DiagnosticInfo" },
 		{ ("%-10s"):format(badge[1]), badge[2] },
 		{ ("%-4s"):format(age(entry.item.first_seen)), "Comment" },
 		{ entry.item.title },
@@ -135,6 +136,51 @@ local function ask_claude(self, entry)
 	end)
 end
 
+local function hints()
+	local footer = {}
+	for _, hint in ipairs(HINTS) do
+		vim.list_extend(footer, { { " " .. hint[1] .. " ", "Special" }, { hint[2] .. " ", "Comment" } })
+	end
+	return footer
+end
+
+-- Snacks' default layout with the keys on the frame of the list
+local function layout()
+	return {
+		layout = {
+			box = "horizontal",
+			width = 0.8,
+			min_width = 120,
+			height = 0.8,
+			{
+				box = "vertical",
+				border = true,
+				title = "{title}",
+				footer = hints(),
+				footer_pos = "center",
+				{ win = "input", height = 1, border = "bottom" },
+				{ win = "list", border = "none" },
+			},
+			{ win = "preview", title = "Details", border = true, width = 0.5 },
+		},
+	}
+end
+
+-- The dots stay while the popup is open; once it closes, its items are no longer new
+local function mark_seen()
+	local keys = {}
+	for _, item in ipairs(data.items) do
+		if item.new then
+			table.insert(keys, item.key)
+		end
+	end
+	if #keys > 0 then
+		store(vim.list_extend({ "seen" }, keys), function()
+			M.refresh()
+		end)
+	end
+end
+
 local function show()
 	local read_at = data.read_at and os.date("%a %H:%M", data.read_at) or "never"
 	picker = Snacks.picker.pick({
@@ -142,6 +188,8 @@ local function show()
 		finder = finder,
 		format = format,
 		preview = "preview",
+		layout = layout(),
+		on_close = mark_seen,
 		-- The list, not the search box, so single letters act on the item (/ or i searches)
 		focus = "list",
 		confirm = open_link,
@@ -155,7 +203,7 @@ local function show()
 			list = {
 				keys = { d = "attention_done", s = "attention_snooze", y = "attention_copy", a = "attention_ask" },
 			},
-			preview = { title = HINTS, wo = { wrap = true, linebreak = true, number = false } },
+			preview = { wo = { wrap = true, linebreak = true, number = false } },
 		},
 	})
 end
