@@ -22,19 +22,37 @@ local cases = {
 	{ "another one still has its last run", live("island", 7 * DAY), { session("island", 7 * DAY) }, "keep", true },
 	{ "another one expired", live("island", 8 * DAY), { session("island", 7 * DAY + HOUR) }, "start", true },
 	{ "another one was closed", {}, { session("island", DAY) }, "start", false },
-	{ "a Claude with another loop", live("otter", DAY), {
-		session("otter", nil, { loops = { { prompt = "/log-guard", created = NOW } } }),
-	}, "start", false },
+	{
+		"a Claude with another loop",
+		live("otter", DAY),
+		{
+			session("otter", nil, { loops = { { prompt = "/log-guard", created = NOW } } }),
+		},
+		"start",
+		false,
+	},
 	{ "own, being set up", live(OWN, 60), {}, "wait", true },
 	{ "own, never made its cron", live(OWN, HOUR), { session(OWN, nil, FRESH) }, "replace", true },
 	{ "own, healthy", live(OWN, 5 * DAY), { session(OWN, 5 * DAY, FRESH) }, "keep", true },
 	{ "own, expires soon", live(OWN, 6 * DAY), { session(OWN, 6 * DAY, FRESH) }, "replace", true },
-	{ "own, expires soon, mid-run", live(OWN, 6 * DAY), {
-		session(OWN, 6 * DAY, { started = NOW, state = "working" }),
-	}, "wait", true },
-	{ "own, expired, stale working state", live(OWN, 8 * DAY), {
-		session(OWN, 8 * DAY, { started = NOW, state = "working" }),
-	}, "replace", true },
+	{
+		"own, expires soon, mid-run",
+		live(OWN, 6 * DAY),
+		{
+			session(OWN, 6 * DAY, { started = NOW, state = "working" }),
+		},
+		"wait",
+		true,
+	},
+	{
+		"own, expired, stale working state",
+		live(OWN, 8 * DAY),
+		{
+			session(OWN, 8 * DAY, { started = NOW, state = "working" }),
+		},
+		"replace",
+		true,
+	},
 	{ "own, new, next to a record left by a reboot", live(OWN, 60), { session(OWN, 9 * DAY) }, "wait", true },
 }
 
@@ -50,5 +68,37 @@ for _, case in ipairs(cases) do
 		print(("FAILED %s: got %s %s, want %s %s"):format(name, action, known, want_action, want_known))
 	end
 end
-print(("%d cases, %d failed"):format(#cases, failed))
+
+-- Without the skill no collector starts; with it one does
+local tmux = require("claude.tmux")
+for _, installed in ipairs({ false, true }) do
+	-- Arrange
+	local started = false
+	vim.env.HOME = vim.fn.tempname()
+	if installed then
+		vim.fn.mkdir(vim.env.HOME .. "/.claude/skills/attention-collector", "p")
+		vim.fn.writefile({}, vim.env.HOME .. "/.claude/skills/attention-collector/SKILL.md")
+	end
+	package.loaded["claude.collector"] = nil
+	tmux.available = function()
+		return true
+	end
+	tmux.sessions = function()
+		return {}
+	end
+	tmux.start = function()
+		started = true
+		return true
+	end
+	require("claude.sessions").forget = function() end
+	vim.notify = function() end
+	-- Act
+	require("claude.collector").ensure()
+	-- Assert
+	if started ~= installed then
+		failed = failed + 1
+		print(("FAILED skill installed %s: collector started %s"):format(installed, started))
+	end
+end
+print(("%d cases, %d failed"):format(#cases + 2, failed))
 os.exit(failed == 0 and 0 or 1)

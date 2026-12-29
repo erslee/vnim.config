@@ -7,6 +7,8 @@ local M = {}
 
 M.TERM_ID = "attention-collector"
 
+-- Optional and set up per user: without it there is nothing to run
+local SKILL = vim.fn.expand("~/.claude/skills/attention-collector/SKILL.md")
 local COMMAND = "/attention-collector"
 local SCHEDULE = "*/30 9-17 * * 1-5"
 local PROMPT = ("Create a session cron job with the schedule %s and the prompt %s, then run %s once now."):format(
@@ -90,7 +92,7 @@ local function start()
 end
 
 local function apply(may_start)
-	if not tmux.available() then
+	if vim.fn.filereadable(SKILL) == 0 or not tmux.available() then
 		return
 	end
 	local running, recorded = tmux.sessions(), sessions.all()
