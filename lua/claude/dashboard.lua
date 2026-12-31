@@ -10,6 +10,8 @@ local M = {}
 
 local BUF_NAME = "claude://status"
 local REFRESH_MS = 2000
+-- Removes the records of Claudes that no longer run, so none of them shows as idle
+local PRUNE = { vim.fn.stdpath("config") .. "/scripts/claude-status", "prune" }
 local SIDEBAR_WIDTH = 44
 local NS = vim.api.nvim_create_namespace("claude-dashboard")
 local NS_CURSOR = vim.api.nvim_create_namespace("claude-dashboard-cursor")
@@ -335,7 +337,9 @@ end
 local function start_timer()
 	if not timer then
 		timer = vim.uv.new_timer()
-		timer:start(0, REFRESH_MS, vim.schedule_wrap(render))
+		timer:start(0, REFRESH_MS, function()
+			vim.system(PRUNE, {}, vim.schedule_wrap(render))
+		end)
 	end
 end
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Critical path of the hook: unique names, and which sessions count as ended. Run: tests/claude-status.sh
+# Critical path of the hook: unique names, which sessions count as ended, and no record of a Claude that is gone. Run: tests/claude-status.sh
 set -u
 HOOK=${HOOK:-$(cd "$(dirname "$0")/.." && pwd)/scripts/claude-status}
 XDG_STATE_HOME=$(mktemp -d)
@@ -45,6 +45,30 @@ mkdir -p "$D/$C.loops"
 hook $C SessionEnd ',"reason":"other"'
 # Assert
 check "cut off: not ended, loops kept" "$(ls "$D" | grep "^$C" | grep -c "ended\|loops")$([ -d "$D/$C.loops" ] && echo loops)" 1loops
+
+# Arrange: a Claude that runs, one killed without SessionEnd, one whose pid another process got, one without a process
+listed() { CLAUDE_CTL_SOCKET=claude-status-test "${HOOK%/*}/claude-ctl" list --json | jq -r --arg sid "$1" '.[] | select(.sid == $sid) | .state'; }
+kill_recorded() { # session id
+	sleep 60 &
+	local proc
+	proc=$(TZ=UTC0 LC_ALL=C ps -o pid=,lstart= -p $! | awk '{ $1 = $1; print }')
+	echo "{\"session_id\":\"$1\",\"term\":\"x-$1\",\"proc\":\"$proc\"}" >"$D/$1.meta.json"
+	check "a running one is listed" "$(listed "$1")" idle
+	kill $! && wait $! 2>/dev/null
+}
+E=00000010-e F=00000011-f G=00000012-g H=00000013-h
+hook $E SessionStart
+kill_recorded $F
+mkdir -p "$D/$F.loops"
+echo "{\"session_id\":\"$G\",\"proc\":\"$$ Thu Jan 1 00:00:00 1970\"}" >"$D/$G.meta.json"
+echo "{\"session_id\":\"$H\"}" >"$D/$H.meta.json"
+# Act / Assert
+check "the hook records its Claude" "$(jq -r '.proc | split(" ") | length' "$D/$E.meta.json")" 6
+check "a killed one is not listed" "$(listed $F)" ""
+check "its record is gone, its loops stay" "$(ls "$D" | grep "^$F")" "$F.loops"
+check "a reused pid does not count" "$(listed $G)" ""
+check "a running one stays" "$(listed $E)" idle
+check "one without a process stays" "$(listed $H)" idle
 
 echo "$failed failed"
 [ "$failed" = 0 ]

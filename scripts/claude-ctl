@@ -218,6 +218,7 @@ names_json() {
 # files behind with the same term, so the latest started is the live one.
 all_sessions() {
 	local file sid
+	"${SELF%/*}/claude-status" prune
 	for file in "$STATUS_DIR"/*.meta.json; do
 		[ -e "$file" ] || continue
 		sid=${file##*/}

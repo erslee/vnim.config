@@ -162,7 +162,8 @@ The Claude info buffer (`<leader>aD`) lists the Claude sessions running in this 
 elsewhere; within each, sessions without loops first, then the looping ones. Each session shows a short word that names it (`fox`,
 `maple`: fixed for the session, the same word `claude-ctl` and the orchestrator accept, so "check fox" is enough), its title
 (the `/rename` title, else the one Claude generated), directory, model, context, cost and age, with its running agents and scheduled
-loops (`/loop`, cron) below it. The order stays fixed: by when each session started.
+loops (`/loop`, cron) below it. The order stays fixed: by when each session started. A Claude that was cut off (a reboot, a crash)
+drops out of this list and of `claude-ctl list` by itself; its conversation stays, for `claude --resume <id>`.
 
 **Start a Claude from a shell command**: `<leader>ap` (or `Ctrl-\ p`) asks for a command and opens it as a new Claude, e.g.
 

@@ -1,5 +1,7 @@
 -- Critical path: the sidebar highlight stays on the right session when the list changes. Run: nvim -l tests/dashboard.lua
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
+-- The sidebar prunes the recorded sessions: not the real ones
+vim.env.XDG_STATE_HOME = vim.fn.tempname()
 
 local recorded, live = {}, {}
 package.loaded["claude.terminals"] = {

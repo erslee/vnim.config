@@ -2,10 +2,42 @@
 # Records Claude Code session state for Neovim.
 #   claude-status statusline  -> settings.json "statusLine" (prints Claude's own status line)
 #   claude-status hook        -> settings.json "hooks" (must print nothing: stdout becomes Claude context)
+#   claude-status prune       -> removes the records of Claudes that no longer run (claude-ctl and the info sidebar call it)
 set -u
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/claude-status"
 mkdir -p "$STATE_DIR"
+
+# Remove what shows a Claude as recorded. Its loops and its name stay, for when it is resumed
+drop_record() { # session id
+	local base="$STATE_DIR/$1"
+	rm -rf "$base.meta.json" "$base.status.json" "$base.state" "$base.title" "$base.agents"
+}
+
+# "<pid> <start time>" per process: a pid alone may belong to another process after a reboot
+processes() { # ps selection
+	TZ=UTC0 LC_ALL=C ps "$@" -o pid=,lstart= | awk '{ $1 = $1; print }'
+}
+
+# A Claude killed by a reboot or a crash never ran its SessionEnd hook, so its record would show it as idle.
+# Records without a process (written before it was recorded) are left alone.
+prune() {
+	local recorded running sid proc
+	# Before the processes are listed, or a Claude starting in between would look dead
+	recorded=$(jq -r 'select(.proc // "" != "") | "\(.session_id) \(.proc)"' "$STATE_DIR"/*.meta.json 2>/dev/null)
+	running=$(processes -ax)
+	[ -n "$recorded" ] && [ -n "$running" ] || return
+	while read -r sid proc; do
+		grep -qxF "$proc" <<<"$running" && continue
+		# Not when it was resumed meanwhile and has a new record
+		grep -qF "\"proc\":\"$proc\"" "$STATE_DIR/$sid.meta.json" 2>/dev/null && drop_record "$sid"
+	done <<<"$recorded"
+}
+
+if [ "${1:-}" = prune ]; then
+	prune
+	exit 0
+fi
 
 input=$(cat)
 sid=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)
@@ -20,14 +52,28 @@ write() {
 	tmp=$(mktemp "$STATE_DIR/.tmp.XXXXXX") && printf '%s' "$2" >"$tmp" && mv -f "$tmp" "$1"
 }
 
+# The Claude that called this script: the first ancestor that is not a shell
+claude_process() {
+	local pid=$PPID
+	while [ "${pid:-1}" -gt 1 ]; do
+		case $(ps -o comm= -p "$pid") in
+		sh | bash | zsh | dash | */sh | */bash | */zsh | */dash) pid=$(ps -o ppid= -p "$pid" | tr -d ' ') ;;
+		*)
+			processes -p "$pid"
+			return
+			;;
+		esac
+	done
+}
+
 # started is kept across resumes: the info sidebar orders sessions by it
 write_meta() {
 	local started
 	started=$(jq -r '.started // empty' "$base.meta.json" 2>/dev/null)
 	write "$base.meta.json" "$(jq -c --arg nvim "${NVIM:-}" --arg term "${NVIM_CLAUDE_TERM:-}" \
 		--arg config_dir "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" \
-		--argjson started "${started:-$(date +%s)}" \
-		'{session_id, cwd, nvim: $nvim, term: $term, config_dir: $config_dir, started: $started}' <<<"$input")"
+		--argjson started "${started:-$(date +%s)}" --arg proc "$(claude_process)" \
+		'{session_id, cwd, nvim: $nvim, term: $term, config_dir: $config_dir, started: $started, proc: $proc}' <<<"$input")"
 }
 
 # Each session gets a word of its own as its name: names/<word> holds the id of the session that has it, <id>.name the
@@ -116,9 +162,9 @@ statusline)
 		cost: .cost.total_cost_usd,
 		rate_limits
 	}' <<<"$input")"
-	# Also fills in config_dir for sessions whose meta was written before it was recorded.
+	# Also fills in config_dir and proc for sessions whose meta was written before they were recorded.
 	# Only into an existing meta: a late call after SessionEnd removed it would otherwise leave a leftover session.
-	[ -f "$base.meta.json" ] && ! jq -e '.config_dir' "$base.meta.json" >/dev/null 2>&1 && write_meta
+	[ -f "$base.meta.json" ] && ! jq -e '.config_dir and has("proc")' "$base.meta.json" >/dev/null 2>&1 && write_meta
 	jq -r '[
 		.model.display_name,
 		(.context_window.used_percentage // empty | "ctx \(floor)%"),
@@ -161,7 +207,7 @@ hook)
 		;;
 	SubagentStop) rm -f "$base.agents/$(jq -r '.agent_id' <<<"$input")" ;;
 	SessionEnd)
-		rm -rf "$base.meta.json" "$base.status.json" "$base.state" "$base.title" "$base.agents"
+		drop_record "$sid"
 		# "other": cut off by a kill or a reboot, so `vc` may resume it, and Claude Code then brings its loops back.
 		# Any other reason: it was exited, and `vc` leaves it closed (lua/claude/restore.lua).
 		if [ "$(jq -r '.reason // "other"' <<<"$input")" != other ]; then
